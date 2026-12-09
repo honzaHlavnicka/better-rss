@@ -1,0 +1,112 @@
+[
+  {
+    "id": "ct24",
+    "name": "ČT24",
+    "type": "rss",
+    "url": "https://ct24.ceskatelevize.cz/rss/tema/hlavni-zpravy-84313",
+    "language": "cs",
+    "priority": 10
+  },
+  {
+    "id": "irozhlas",
+    "name": "iROZHLAS",
+    "type": "rss",
+    "url": "https://www.irozhlas.cz/rss/irozhlas",
+    "language": "cs",
+    "priority": 10
+  },
+  {
+    "id": "seznam-zpravy",
+    "name": "Seznam Zprávy",
+    "type": "rss",
+    "url": "https://www.seznamzpravy.cz/rss",
+    "language": "cs",
+    "priority": 7
+  },
+  {
+    "id": "e15",
+    "name": "E15",
+    "type": "rss",
+    "url": "https://www.e15.cz/rss",
+    "language": "cs",
+    "priority": 8
+  },
+  {
+    "id": "lupa-cz",
+    "name": "Lupa.cz",
+    "type": "rss",
+    "url": "https://www.lupa.cz/rss/clanky/",
+    "language": "cs",
+    "priority": 8
+  },
+  {
+    "id": "root-cz",
+    "name": "Root.cz",
+    "type": "rss",
+    "url": "https://www.root.cz/rss/clanky/",
+    "language": "cs",
+    "priority": 8
+  },
+  {
+    "id": "bbc-world",
+    "name": "BBC News",
+    "type": "rss",
+    "url": "https://feeds.bbci.co.uk/news/world/rss.xml",
+    "language": "en",
+    "priority": 9
+  },
+  {
+    "id": "ars-technica",
+    "name": "Ars Technica",
+    "type": "rss",
+    "url": "https://feeds.arstechnica.com/arstechnica/index",
+    "language": "en",
+    "priority": 9
+  },
+  {
+    "id": "mit-tech-review",
+    "name": "MIT Technology Review",
+    "type": "rss",
+    "url": "https://www.technologyreview.com/feed/",
+    "language": "en",
+    "priority": 9
+  },
+  {
+    "id": "mc-praha-6",
+    "name": "MČ Praha 6",
+    "type": "scrape",
+    "url": "https://www.praha6.cz/aktuality",
+    "language": "cs",
+    "priority": 10,
+    "selectors": {
+      "listItem": "article, .news-item, .aktuality-item, .list-item",
+      "title": "h2, h3, .title, a",
+      "link": "a[href]",
+      "snippet": "p, .perex, .anotace",
+      "content": "main article, .article-content, .detail-text, main"
+    }
+  },
+  {
+    "id": "praha-eu",
+    "name": "Magistrát hl. m. Prahy",
+    "type": "scrape",
+    "url": "https://praha.eu/w/aktuality",
+    "language": "cs",
+    "priority": 9,
+    "selectors": {
+      "listItem": "article, .card, .news-list-item",
+      "title": "h2, h3, .card-title",
+      "link": "a[href]",
+      "snippet": "p, .card-text, .perex",
+      "content": "article, .article-body, main"
+    }
+  },
+  {
+    "id": "pid-info",
+    "name": "PID — Doprava v Praze",
+    "type": "rss",
+    "url": "https://pid.cz/feed/",
+    "language": "cs",
+    "priority": 9
+  }
+]

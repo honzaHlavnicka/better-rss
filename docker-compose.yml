@@ -1,0 +1,66 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-better_rss}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-better_rss}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-better_rss}
+      AUTH_TRUST_HOST: "true"
+      TZ: Europe/Prague
+    volumes:
+      # Mount sources config read-only so feeds can be edited on VPS without image rebuild
+      - ./config/sources.json:/app/config/sources.json:ro
+    networks:
+      - internal
+
+  cron:
+    image: alpine:3.21
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      TZ: Europe/Prague
+      CRON_SECRET: ${CRON_SECRET}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        apk add --no-cache curl tzdata >/dev/null && \
+        cp /usr/share/zoneinfo/Europe/Prague /etc/localtime && \
+        echo "Europe/Prague" > /etc/timezone && \
+        echo '0 6-23 * * * curl -fsS -X POST -H "Authorization: Bearer '"$$CRON_SECRET"'" http://app:3000/api/cron/fetch-news >> /proc/1/fd/1 2>&1' > /etc/crontabs/root && \
+        echo "[cron] Scheduler started (hourly 06:00-23:00 Europe/Prague)" && \
+        exec crond -f -l 2
+    networks:
+      - internal
+
+volumes:
+  pgdata:
+
+networks:
+  internal:
+    driver: bridge

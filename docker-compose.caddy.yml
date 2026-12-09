@@ -1,0 +1,13 @@
+# Override pro provoz za sdíleným Docker kontejnerem Caddy na externí síti `caddy`.
+# Spuštění: docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d --build
+services:
+  app:
+    container_name: better_rss_app
+    ports: !reset []
+    networks:
+      - internal
+      - caddy
+
+networks:
+  caddy:
+    external: true
