@@ -15,7 +15,10 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
-RUN pnpm build
+RUN pnpm build \
+  && ESBUILD=$(find node_modules/.pnpm -path '*/esbuild/bin/esbuild' | head -n 1) \
+  && "$ESBUILD" scripts/docker-init.mjs --bundle --platform=node --format=cjs --outfile=scripts/docker-init.cjs \
+  && "$ESBUILD" scripts/seed-demo.mjs --bundle --platform=node --format=cjs --outfile=scripts/seed-demo.cjs
 
 FROM base AS runner
 WORKDIR /app
@@ -32,8 +35,8 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/drizzle ./drizzle
 COPY --from=builder --chown=nextjs:nodejs /app/config ./config
-COPY --from=builder --chown=nextjs:nodejs /app/scripts/docker-init.mjs ./scripts/docker-init.mjs
-COPY --from=builder --chown=nextjs:nodejs /app/scripts/seed-demo.mjs ./scripts/seed-demo.mjs
+COPY --from=builder --chown=nextjs:nodejs /app/scripts/docker-init.cjs ./scripts/docker-init.cjs
+COPY --from=builder --chown=nextjs:nodejs /app/scripts/seed-demo.cjs ./scripts/seed-demo.cjs
 COPY --from=builder --chown=nextjs:nodejs /app/docker-entrypoint.sh ./docker-entrypoint.sh
 
 RUN chmod +x ./docker-entrypoint.sh
