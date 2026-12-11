@@ -7,9 +7,8 @@ export interface ScorableArticle {
 }
 
 /**
- * Compute deterministic quality score combining source editorial priority (1-10)
- * and Stage B2 information_density_score (1-10).
- * Czech articles get a tiny tie-breaker (+0.15) when scores are otherwise equal.
+ * Deterministic best-article rank score (no LLM):
+ * score = sourcePriority * 0.65 + informationDensityScore * 0.35 + (language === 'cs' ? 0.5 : 0)
  */
 export function computeArticleRankScore(article: ScorableArticle): number {
   const priority = Math.max(1, Math.min(10, article.sourcePriority));
@@ -17,8 +16,8 @@ export function computeArticleRankScore(article: ScorableArticle): number {
     1,
     Math.min(10, article.informationDensityScore ?? 5)
   );
-  const langBonus = article.language.toLowerCase().startsWith("cs") ? 0.15 : 0;
-  return priority * 0.55 + density * 0.45 + langBonus;
+  const langBonus = article.language.toLowerCase() === "cs" ? 0.5 : 0;
+  return priority * 0.65 + density * 0.35 + langBonus;
 }
 
 export function selectBestArticleId(
@@ -38,8 +37,7 @@ export function selectBestArticleId(
 }
 
 /**
- * Blend an existing cluster embedding with a new article's embedding and L2-normalize
- * so cosine similarity stays accurate as stories evolve over weeks/months.
+ * Blend an existing cluster embedding with a new article's embedding and L2-normalize.
  */
 export function blendAndNormalizeEmbeddings(
   existing: number[],

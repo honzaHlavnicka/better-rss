@@ -41,9 +41,35 @@ export interface RawFeedItem {
 }
 
 const USER_AGENT =
-  "Mozilla/5.0 (compatible; BetterRSSBot/1.0; +https://localhost/anti-clickbait)";
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-const FETCH_TIMEOUT_MS = 12_000;
+const FEED_TIMEOUT_MS = 12_000;
+const ARTICLE_SCRAPE_TIMEOUT_MS = 8_000;
+
+/**
+ * Krok 0: Deterministický URL pre-filtr pro zjevný balast (0 LLM tokenů).
+ */
+const JUNK_URL_PATTERNS: RegExp[] = [
+  /\/vtipy(?:[/?#-]|$)/i,
+  /\/horoskop(?:y)?(?:[/?#-]|$)/i,
+  /\/bulvar(?:[/?#-]|$)/i,
+  /\/celebrity(?:[/?#-]|$)/i,
+  /-deal-sale(?:[/?#-]|$)/i,
+  /gift-guide(?:[/?#-]|$)/i,
+  /\/music\//i,
+  /\/videos?\//i,
+  /\/podcast(?:y|s)?(?:[/?#-]|$)/i,
+  /\/recepty?(?:[/?#-]|$)/i,
+  /\/kviz(?:y)?(?:[/?#-]|$)/i,
+  /\/soutez(?:e)?(?:[/?#-]|$)/i,
+  /\/showbiz(?:[/?#-]|$)/i,
+  /\/astrologie(?:[/?#-]|$)/i,
+  /\/revue\//i,
+];
+
+export function matchesJunkUrlFilter(url: string): boolean {
+  return JUNK_URL_PATTERNS.some((pattern) => pattern.test(url));
+}
 
 export async function loadSourcesConfig(): Promise<SourceConfig[]> {
   const configPath = path.resolve(
@@ -105,26 +131,24 @@ export function cleanText(input: string | undefined | null): string {
     .trim();
 }
 
-async function fetchWithTimeout(url: string, accept: string): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        "User-Agent": USER_AGENT,
-        Accept: accept,
-        "Accept-Language": "cs-CZ,cs;q=0.9,en;q=0.8",
-      },
-      redirect: "follow",
-    });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status} ${response.statusText}`);
-    }
-    return await response.text();
-  } finally {
-    clearTimeout(timer);
+async function fetchWithTimeout(
+  url: string,
+  accept: string,
+  timeoutMs = FEED_TIMEOUT_MS
+): Promise<string> {
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      "User-Agent": USER_AGENT,
+      Accept: accept,
+      "Accept-Language": "cs-CZ,cs;q=0.9,en;q=0.8",
+    },
+    redirect: "follow",
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} ${response.statusText}`);
   }
+  return await response.text();
 }
 
 export async function fetchSourceItems(
@@ -142,7 +166,7 @@ async function fetchRssSource(source: SourceConfig): Promise<RawFeedItem[]> {
     "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8"
   );
   const parser = new Parser({
-    timeout: FETCH_TIMEOUT_MS,
+    timeout: FEED_TIMEOUT_MS,
     customFields: {
       item: ["description", "summary", "content:encoded"],
     },
@@ -249,7 +273,7 @@ async function fetchScrapeSource(source: SourceConfig): Promise<RawFeedItem[]> {
 /**
  * Inverted-pyramid truncation:
  * - Default (clickbait_score < 7): first 3 paragraphs, max 2,000 chars.
- * - High clickbait (clickbait_score >= 7): allow deeper paragraphs up to 4,000 chars
+ * - High clickbait (clickbait_score >= 7): allow deeper paragraphs up to 3,500 chars
  *   because clickbait articles bury the real news lower down.
  */
 export function truncateInvertedPyramid(
@@ -257,7 +281,7 @@ export function truncateInvertedPyramid(
   clickbaitScore: number
 ): string {
   const highClickbait = clickbaitScore >= 7;
-  const maxChars = highClickbait ? 4000 : 2000;
+  const maxChars = highClickbait ? 3500 : 2000;
   const maxParagraphs = highClickbait ? 8 : 3;
 
   const paragraphs = rawText
@@ -292,7 +316,7 @@ export function truncateInvertedPyramid(
 /**
  * Download article HTML and extract clean lead paragraphs using Mozilla Readability + JSDOM
  * (with optional CSS selector fallback for custom scrape sources).
- * Never persists raw HTML or full article text.
+ * Uses 8s AbortSignal timeout and never persists raw HTML or full article text.
  */
 export async function fetchArticleInvertedPyramidExcerpt(
   url: string,
@@ -302,7 +326,8 @@ export async function fetchArticleInvertedPyramidExcerpt(
   try {
     const html = await fetchWithTimeout(
       url,
-      "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+      "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      ARTICLE_SCRAPE_TIMEOUT_MS
     );
 
     // 1. Try Mozilla Readability for clean editorial extraction

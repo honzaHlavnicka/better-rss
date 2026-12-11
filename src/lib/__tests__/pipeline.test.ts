@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   loadSourcesConfig,
+  matchesJunkUrlFilter,
   normalizeArticleUrl,
   truncateInvertedPyramid,
 } from "@/lib/sources";
@@ -10,18 +11,56 @@ import {
   selectBestArticleId,
 } from "@/lib/pipeline/scoring";
 import {
-  factExtractionB2Schema,
-  rewriteDSchema,
-  triageB1Schema,
+  rewriteB2BatchSchema,
+  synthesizeDSchema,
+  triageB1BatchSchema,
 } from "@/lib/ai/prompts";
 
-describe("sources & inverted pyramid", () => {
+describe("sources, URL pre-filter & inverted pyramid", () => {
   it("loads and validates config/sources.json", async () => {
     const sources = await loadSourcesConfig();
     expect(sources.length).toBeGreaterThanOrEqual(8);
     expect(sources.some((s) => s.type === "rss")).toBe(true);
     expect(sources.some((s) => s.type === "scrape")).toBe(true);
     expect(sources.some((s) => s.id === "mc-praha-6")).toBe(true);
+  });
+
+  it("filters obvious junk URLs deterministically in Step 0", () => {
+    expect(
+      matchesJunkUrlFilter(
+        "https://www.novinky.cz/clanek/vtipy-neco-40613506"
+      )
+    ).toBe(true);
+    expect(
+      matchesJunkUrlFilter(
+        "https://www.theverge.com/gadgets/1054984/resident-evil-requiem-half-off-deal-sale-ps5"
+      )
+    ).toBe(true);
+    expect(
+      matchesJunkUrlFilter(
+        "https://www.theverge.com/gadgets/1026041/holiday-gift-guide-2026"
+      )
+    ).toBe(true);
+    expect(
+      matchesJunkUrlFilter(
+        "https://www.theguardian.com/music/2026/dec/11/gotye-sues-doechii"
+      )
+    ).toBe(true);
+    expect(
+      matchesJunkUrlFilter(
+        "https://www.bbc.co.uk/news/videos/cqp86rd69d7ko"
+      )
+    ).toBe(true);
+    expect(
+      matchesJunkUrlFilter(
+        "https://www.praha6.cz/cs/zpravodajstvi/omezeni-provozu-uradu_80882.html"
+      )
+    ).toBe(false);
+    expect(
+      matchesJunkUrlFilter(
+        "https://www.irozhlas.cz/zpravy-domov/rozpocet-2027_261211"
+      )
+    ).toBe(false);
   });
 
   it("normalizes URLs by stripping tracking params and resolving relative links", () => {
@@ -50,7 +89,7 @@ describe("sources & inverted pyramid", () => {
     expect(result.length).toBeLessThanOrEqual(2000);
   });
 
-  it("allows deeper paragraphs up to 4,000 chars when clickbait_score >= 7", () => {
+  it("allows deeper paragraphs up to 3,500 chars when clickbait_score >= 7", () => {
     const longParagraph = (idx: number) =>
       `Odstavec číslo ${idx}: ` + "obsah textu ".repeat(55);
     const body = Array.from({ length: 10 }, (_, i) => longParagraph(i + 1)).join(
@@ -62,54 +101,54 @@ describe("sources & inverted pyramid", () => {
 
     expect(lowClickbait.length).toBeLessThanOrEqual(2000);
     expect(highClickbait.length).toBeGreaterThan(2000);
-    expect(highClickbait.length).toBeLessThanOrEqual(4000);
+    expect(highClickbait.length).toBeLessThanOrEqual(3500);
   });
 });
 
-describe("best article selection & vector centroid", () => {
-  it("ranks articles combining sourcePriority and informationDensityScore", () => {
+describe("deterministic bestArticleId scoring & vector centroid", () => {
+  it("computes exact formula sourcePriority*0.65 + density*0.35 + (cs ? 0.5 : 0)", () => {
+    const csScore = computeArticleRankScore({
+      id: "a",
+      sourcePriority: 10,
+      informationDensityScore: 8,
+      language: "cs",
+      publishedAt: null,
+    });
+    expect(csScore).toBeCloseTo(10 * 0.65 + 8 * 0.35 + 0.5, 5);
+
+    const enScore = computeArticleRankScore({
+      id: "b",
+      sourcePriority: 10,
+      informationDensityScore: 8,
+      language: "en",
+      publishedAt: null,
+    });
+    expect(enScore).toBeCloseTo(10 * 0.65 + 8 * 0.35, 5);
+
     const best = selectBestArticleId([
       {
-        id: "tabloid-dense",
-        sourcePriority: 3,
-        informationDensityScore: 8,
+        id: "low",
+        sourcePriority: 4,
+        informationDensityScore: 9,
         language: "cs",
-        publishedAt: new Date("2026-12-09T10:00:00Z"),
+        publishedAt: new Date("2026-12-11T10:00:00Z"),
       },
       {
         id: "ct24-strong",
         sourcePriority: 10,
-        informationDensityScore: 9,
+        informationDensityScore: 8,
         language: "cs",
-        publishedAt: new Date("2026-12-09T09:00:00Z"),
+        publishedAt: new Date("2026-12-11T09:00:00Z"),
       },
       {
-        id: "foreign-strong",
+        id: "bbc-strong",
         sourcePriority: 10,
-        informationDensityScore: 9,
+        informationDensityScore: 8,
         language: "en",
-        publishedAt: new Date("2026-12-09T11:00:00Z"),
+        publishedAt: new Date("2026-12-11T11:00:00Z"),
       },
     ]);
-
     expect(best).toBe("ct24-strong");
-    expect(
-      computeArticleRankScore({
-        id: "a",
-        sourcePriority: 10,
-        informationDensityScore: 8,
-        language: "cs",
-        publishedAt: null,
-      })
-    ).toBeGreaterThan(
-      computeArticleRankScore({
-        id: "b",
-        sourcePriority: 5,
-        informationDensityScore: 8,
-        language: "cs",
-        publishedAt: null,
-      })
-    );
   });
 
   it("blends embeddings and produces unit-length L2 normalized vector", () => {
@@ -120,30 +159,54 @@ describe("best article selection & vector centroid", () => {
   });
 });
 
-describe("AI structured JSON schemas", () => {
-  it("parses Stage B1 triage payload", () => {
-    const parsed = triageB1Schema.parse({
-      is_relevant: true,
-      rejection_reason: "",
-      needs_full_text: false,
-      clickbait_score: 2,
-      category: "Praha 6 & Praha",
+describe("AI batch & synthesis JSON schemas", () => {
+  it("parses compact Step B1 batch triage payload", () => {
+    const parsed = triageB1BatchSchema.parse({
+      items: [
+        {
+          idx: 0,
+          rel: true,
+          rej: null,
+          cat: "Praha 6 & Praha",
+          cb: 2,
+          fetch: false,
+        },
+        {
+          idx: 1,
+          rel: false,
+          rej: "sport",
+          cat: null,
+          cb: null,
+          fetch: false,
+        },
+      ],
     });
-    expect(parsed.is_relevant).toBe(true);
-    expect(parsed.category).toBe("Praha 6 & Praha");
+    expect(parsed.items).toHaveLength(2);
+    expect(parsed.items[0].cat).toBe("Praha 6 & Praha");
+    expect(parsed.items[1].rej).toBe("sport");
   });
 
-  it("parses Stage B2 fact extraction and Stage D rewrite payloads", () => {
-    const b2 = factExtractionB2Schema.parse({
-      is_actually_junk: false,
-      extracted_facts: "Praha 6 uzavře ulici Jugoslávských partyzánů od 15. prosince.",
-      information_density_score: 8,
-      category: "Praha 6 & Praha",
+  it("parses Step B2 batch CZ rewrite and Step D synthesis payloads", () => {
+    const b2 = rewriteB2BatchSchema.parse({
+      items: [
+        {
+          idx: 0,
+          still_relevant: true,
+          headline_cs:
+            "Praha 6 od pondělí omezí provoz v ulici Jugoslávských partyzánů",
+          perex_cs:
+            "Městská část Praha 6 od pondělí částečně uzavře část ulice Jugoslávských partyzánů v Dejvicích kvůli opravě vodovodu. Omezení potrvá pět dní a autobusy pojedou po objížďce.",
+          facts_cs:
+            "Praha 6 / Dejvice; uzavírka Jugoslávských partyzánů od pondělí; trvání 5 dní; důvod: oprava vodovodu",
+          density: 8,
+        },
+      ],
     });
-    expect(b2.information_density_score).toBe(8);
+    expect(b2.items[0].density).toBe(8);
 
-    const d = rewriteDSchema.parse({
-      headline_cs: "Praha 6 od 15. prosince uzavře část ulice Jugoslávských partyzánů",
+    const d = synthesizeDSchema.parse({
+      headline_cs:
+        "Praha 6 od 15. prosince uzavře část ulice Jugoslávských partyzánů",
       perex_cs:
         "Městská část Praha 6 od 15. prosince uzavře úsek ulice Jugoslávských partyzánů v Dejvicích kvůli havarijní opravě vodovodu. Omezení potrvá pět dní a autobusové linky pojedou po objízdné trase.",
       category: "Praha 6 & Praha",
