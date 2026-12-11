@@ -83,7 +83,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
     return () => clearTimeout(t);
   }, [searchInput]);
 
-  // Global keyboard shortcut: "/" focuses search, "Escape" clears/blurs
+  // Global keyboard shortcuts: "/" or "Ctrl+K" / "Cmd+K" focuses search, "Escape" clears/blurs
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null;
@@ -93,9 +93,15 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
           target.tagName === "TEXTAREA" ||
           target.isContentEditable);
 
-      if (e.key === "/" && !isEditable && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const isCtrlOrCmdK =
+        (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k";
+      const isSlash =
+        e.key === "/" && !isEditable && !e.metaKey && !e.ctrlKey && !e.altKey;
+
+      if (isCtrlOrCmdK || isSlash) {
         e.preventDefault();
         searchInputRef.current?.focus();
+        searchInputRef.current?.select();
       } else if (
         e.key === "Escape" &&
         document.activeElement === searchInputRef.current
@@ -626,6 +632,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   placeholder="Hledat v nadpisech a perexech…"
+                  title="Hledat (/ nebo Ctrl+K)"
                   aria-label="Vyhledávat zprávy"
                   className="w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 pl-8 pr-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
                 />
