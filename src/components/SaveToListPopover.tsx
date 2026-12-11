@@ -9,7 +9,13 @@ interface SaveToListPopoverProps {
   clusterId: string;
   lists: UserListDTO[];
   selectedListIds: string[];
-  onToggleList: (clusterId: string, listId: string, currentlySaved: boolean) => Promise<void>;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onToggleList: (
+    clusterId: string,
+    listId: string,
+    currentlySaved: boolean
+  ) => Promise<void>;
   onCreateAndAdd: (clusterId: string, name: string) => Promise<void>;
 }
 
@@ -17,13 +23,18 @@ export function SaveToListPopover({
   clusterId,
   lists,
   selectedListIds,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
   onToggleList,
   onCreateAndAdd,
 }: SaveToListPopoverProps) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
   const [newListName, setNewListName] = useState("");
   const [busyListId, setBusyListId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+
+  const open = controlledOpen !== undefined ? controlledOpen : internalOpen;
+  const setOpen = controlledOnOpenChange ?? setInternalOpen;
 
   const isSavedSomewhere = selectedListIds.length > 0;
 
@@ -112,7 +123,9 @@ export function SaveToListPopover({
                             : "border-[var(--border-strong)] bg-transparent"
                         }`}
                       >
-                        {checked && <Check className="h-3 w-3" strokeWidth={2.2} />}
+                        {checked && (
+                          <Check className="h-3 w-3" strokeWidth={2.2} />
+                        )}
                       </span>
                       <span className="truncate">{list.name}</span>
                     </span>

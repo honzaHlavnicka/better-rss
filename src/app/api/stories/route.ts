@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
-import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   articles,
   pipelineRuns,
+  sourceHealth,
   storyClusters,
   userArticleStates,
   userListItems,
   userLists,
+  type UserArticleStateStatus,
 } from "@/db/schema";
 import { requireSessionUser } from "@/lib/auth";
 
@@ -28,7 +30,6 @@ export async function GET(request: Request) {
   const offset = Math.max(0, Number(searchParams.get("offset") ?? 0));
 
   try {
-    // Verify list ownership if filtering by list
     if (view === "list" && listId) {
       const [ownedList] = await db
         .select({ id: userLists.id })
@@ -61,11 +62,12 @@ export async function GET(request: Request) {
     }
 
     if (view === "unread") {
+      // Main feed shows both UNREAD and SEEN (dimmed), hiding READ
       conditions.push(
-        sql`COALESCE(${userArticleStates.isRead}, false) = false`
+        sql`COALESCE(${userArticleStates.status}, 'UNREAD') <> 'READ'`
       );
     } else if (view === "read") {
-      conditions.push(eq(userArticleStates.isRead, true));
+      conditions.push(eq(userArticleStates.status, "READ"));
     } else if (view === "list" && listId) {
       conditions.push(
         sql`EXISTS (
@@ -76,7 +78,6 @@ export async function GET(request: Request) {
       );
     }
 
-    // Ensure cluster has at least one PUBLISHED article
     conditions.push(
       sql`EXISTS (
         SELECT 1 FROM ${articles} a
@@ -92,9 +93,12 @@ export async function GET(request: Request) {
         perexCs: storyClusters.perexCs,
         category: storyClusters.category,
         bestArticleId: storyClusters.bestArticleId,
+        imageUrl: storyClusters.imageUrl,
+        firstPublishedAt: storyClusters.firstPublishedAt,
+        latestPublishedAt: storyClusters.latestPublishedAt,
         createdAt: storyClusters.createdAt,
         updatedAt: storyClusters.updatedAt,
-        isRead: sql<boolean>`COALESCE(${userArticleStates.isRead}, false)`,
+        stateStatus: sql<UserArticleStateStatus>`COALESCE(${userArticleStates.status}, 'UNREAD')`,
         readAt: userArticleStates.readAt,
       })
       .from(storyClusters)
@@ -109,14 +113,13 @@ export async function GET(request: Request) {
       .orderBy(
         view === "read"
           ? desc(userArticleStates.readAt)
-          : desc(storyClusters.updatedAt)
+          : desc(storyClusters.latestPublishedAt)
       )
       .limit(limit)
       .offset(offset);
 
     const clusterIds = rows.map((r) => r.id);
 
-    // Fetch articles for returned clusters
     const clusterArticles =
       clusterIds.length > 0
         ? await db
@@ -130,6 +133,7 @@ export async function GET(request: Request) {
               url: articles.url,
               language: articles.language,
               informationDensityScore: articles.informationDensityScore,
+              imageUrl: articles.imageUrl,
               publishedAt: articles.publishedAt,
               fetchedAt: articles.fetchedAt,
             })
@@ -140,10 +144,9 @@ export async function GET(request: Request) {
                 eq(articles.status, "PUBLISHED")
               )
             )
-            .orderBy(desc(articles.sourcePriority), desc(articles.fetchedAt))
+            .orderBy(desc(articles.sourcePriority), desc(articles.publishedAt))
         : [];
 
-    // Fetch user's list memberships for returned clusters
     const listMemberships =
       clusterIds.length > 0
         ? await db
@@ -178,79 +181,121 @@ export async function GET(request: Request) {
 
     const stories = rows.map((row) => {
       const arts = articlesByCluster.get(row.id) ?? [];
-      // Put bestArticle first in source list for editorial clarity
       const sortedArts = [...arts].sort((a, b) => {
         if (a.id === row.bestArticleId) return -1;
         if (b.id === row.bestArticleId) return 1;
-        return b.sourcePriority - a.sourcePriority;
+        if (b.sourcePriority !== a.sourcePriority) {
+          return b.sourcePriority - a.sourcePriority;
+        }
+        return b.publishedAt.getTime() - a.publishedAt.getTime();
       });
 
       return {
-        ...row,
+        id: row.id,
+        headlineCs: row.headlineCs,
+        perexCs: row.perexCs,
+        category: row.category,
+        bestArticleId: row.bestArticleId,
+        imageUrl: row.imageUrl,
+        firstPublishedAt: row.firstPublishedAt,
+        latestPublishedAt: row.latestPublishedAt,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        stateStatus: row.stateStatus,
+        isRead: row.stateStatus === "READ",
+        readAt: row.readAt,
         articles: sortedArts,
         listIds: listsByCluster.get(row.id) ?? [],
       };
     });
 
-    // Global counts for sidebar badges + last pipeline run info
-    const [unreadCountRow, readCountRow, junkCountRow, lastRunRow] =
-      await Promise.all([
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(storyClusters)
-          .leftJoin(
-            userArticleStates,
-            and(
-              eq(userArticleStates.clusterId, storyClusters.id),
-              eq(userArticleStates.userId, user.id)
-            )
+    const [
+      unreadCountRow,
+      seenCountRow,
+      readCountRow,
+      junkCountRow,
+      brokenSourcesRow,
+      lastRunRow,
+    ] = await Promise.all([
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(storyClusters)
+        .leftJoin(
+          userArticleStates,
+          and(
+            eq(userArticleStates.clusterId, storyClusters.id),
+            eq(userArticleStates.userId, user.id)
           )
-          .where(
-            and(
-              sql`COALESCE(${userArticleStates.isRead}, false) = false`,
-              sql`EXISTS (SELECT 1 FROM ${articles} a WHERE a.cluster_id = ${storyClusters.id} AND a.status = 'PUBLISHED')`
-            )
-          ),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(userArticleStates)
-          .innerJoin(
-            storyClusters,
-            eq(storyClusters.id, userArticleStates.clusterId)
+        )
+        .where(
+          and(
+            sql`COALESCE(${userArticleStates.status}, 'UNREAD') <> 'READ'`,
+            sql`EXISTS (SELECT 1 FROM ${articles} a WHERE a.cluster_id = ${storyClusters.id} AND a.status = 'PUBLISHED')`
           )
-          .where(
-            and(
-              eq(userArticleStates.userId, user.id),
-              eq(userArticleStates.isRead, true)
-            )
-          ),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(articles)
-          .where(eq(articles.status, "HIDDEN_JUNK")),
-        db
-          .select({
-            id: pipelineRuns.id,
-            startedAt: pipelineRuns.startedAt,
-            finishedAt: pipelineRuns.finishedAt,
-            status: pipelineRuns.status,
-            publishedCount: pipelineRuns.publishedCount,
-            junkCount: pipelineRuns.junkCount,
-            promptTokens: pipelineRuns.promptTokens,
-            completionTokens: pipelineRuns.completionTokens,
-            embeddingTokens: pipelineRuns.embeddingTokens,
-          })
-          .from(pipelineRuns)
-          .orderBy(desc(pipelineRuns.startedAt))
-          .limit(1),
-      ]);
+        ),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(userArticleStates)
+        .innerJoin(
+          storyClusters,
+          eq(storyClusters.id, userArticleStates.clusterId)
+        )
+        .where(
+          and(
+            eq(userArticleStates.userId, user.id),
+            eq(userArticleStates.status, "SEEN")
+          )
+        ),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(userArticleStates)
+        .innerJoin(
+          storyClusters,
+          eq(storyClusters.id, userArticleStates.clusterId)
+        )
+        .where(
+          and(
+            eq(userArticleStates.userId, user.id),
+            eq(userArticleStates.status, "READ")
+          )
+        ),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(articles)
+        .where(eq(articles.status, "HIDDEN_JUNK")),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(sourceHealth)
+        .where(gte(sourceHealth.consecutiveFailures, 3)),
+      db
+        .select({
+          id: pipelineRuns.id,
+          startedAt: pipelineRuns.startedAt,
+          finishedAt: pipelineRuns.finishedAt,
+          status: pipelineRuns.status,
+          stage: pipelineRuns.stage,
+          progressText: pipelineRuns.progressText,
+          publishedCount: pipelineRuns.publishedCount,
+          junkCount: pipelineRuns.junkCount,
+          promptTokens: pipelineRuns.promptTokens,
+          cachedTokens: pipelineRuns.cachedTokens,
+          completionTokens: pipelineRuns.completionTokens,
+          embeddingTokens: pipelineRuns.embeddingTokens,
+          estimatedCostUsd: pipelineRuns.estimatedCostUsd,
+        })
+        .from(pipelineRuns)
+        .orderBy(desc(pipelineRuns.startedAt))
+        .limit(1),
+    ]);
 
     return NextResponse.json({
       stories,
       counts: {
         unread: unreadCountRow[0]?.count ?? 0,
+        seen: seenCountRow[0]?.count ?? 0,
         read: readCountRow[0]?.count ?? 0,
         junk: junkCountRow[0]?.count ?? 0,
+        brokenSources: brokenSourcesRow[0]?.count ?? 0,
       },
       lastRun: lastRunRow[0] ?? null,
     });

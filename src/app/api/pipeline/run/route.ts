@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireSessionUser } from "@/lib/auth";
-import { runNewsPipeline } from "@/lib/pipeline";
+import { startNewsPipelineAsync } from "@/lib/pipeline";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 300;
 
 export async function POST() {
   const user = await requireSessionUser();
@@ -12,10 +11,8 @@ export async function POST() {
   }
 
   try {
-    const summary = await runNewsPipeline("manual");
-    return NextResponse.json(summary, {
-      status: summary.status === "SKIPPED_LOCKED" ? 202 : 200,
-    });
+    const result = await startNewsPipelineAsync("manual");
+    return NextResponse.json(result, { status: 202 });
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Spuštění pipeline se nezdařilo.";

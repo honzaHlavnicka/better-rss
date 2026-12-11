@@ -1,0 +1,238 @@
+import { NextResponse } from "next/server";
+import { desc, gte, sql } from "drizzle-orm";
+import { db } from "@/db";
+import {
+  articles,
+  pipelineRuns,
+  sourceHealth,
+  triageFeedback,
+} from "@/db/schema";
+import { requireSessionUser } from "@/lib/auth";
+import { getModelConfig, getProviderForModel } from "@/lib/ai/client";
+import { JUNK_URL_PATTERNS, loadSourcesConfig } from "@/lib/sources";
+import {
+  PIPELINE_CONSTANTS,
+  getClusterThreshold,
+  getMaxArticlesPerRun,
+} from "@/lib/pipeline";
+
+export const dynamic = "force-dynamic";
+
+export async function GET() {
+  const user = await requireSessionUser();
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  try {
+    const now = Date.now();
+    const since24h = new Date(now - 24 * 60 * 60 * 1000);
+    const since7d = new Date(now - 7 * 24 * 60 * 60 * 1000);
+    const since30d = new Date(now - 30 * 24 * 60 * 60 * 1000);
+
+    const [
+      sourcesConfig,
+      healthRows,
+      runsRows,
+      feedbackRows,
+      articleCountsRow,
+      token30dRow,
+      perSourceArticleCounts,
+    ] = await Promise.all([
+      loadSourcesConfig(),
+      db.select().from(sourceHealth),
+      db
+        .select()
+        .from(pipelineRuns)
+        .orderBy(desc(pipelineRuns.startedAt))
+        .limit(30),
+      db
+        .select()
+        .from(triageFeedback)
+        .orderBy(desc(triageFeedback.createdAt))
+        .limit(50),
+      db
+        .select({
+          total: sql<number>`count(*)::int`,
+          last24h: sql<number>`count(*) FILTER (WHERE ${articles.fetchedAt} >= ${since24h})::int`,
+          last7d: sql<number>`count(*) FILTER (WHERE ${articles.fetchedAt} >= ${since7d})::int`,
+          published: sql<number>`count(*) FILTER (WHERE ${articles.status} = 'PUBLISHED')::int`,
+          junkUrl: sql<number>`count(*) FILTER (WHERE ${articles.status} = 'HIDDEN_JUNK' AND ${articles.rejectionReason} = 'url_filter')::int`,
+          junkAi: sql<number>`count(*) FILTER (WHERE ${articles.status} = 'HIDDEN_JUNK' AND COALESCE(${articles.rejectionReason}, '') <> 'url_filter')::int`,
+        })
+        .from(articles),
+      db
+        .select({
+          promptTokens: sql<number>`COALESCE(SUM(${pipelineRuns.promptTokens}), 0)::int`,
+          cachedTokens: sql<number>`COALESCE(SUM(${pipelineRuns.cachedTokens}), 0)::int`,
+          completionTokens: sql<number>`COALESCE(SUM(${pipelineRuns.completionTokens}), 0)::int`,
+          embeddingTokens: sql<number>`COALESCE(SUM(${pipelineRuns.embeddingTokens}), 0)::int`,
+          estimatedCostUsd: sql<number>`COALESCE(SUM(${pipelineRuns.estimatedCostUsd}), 0)::float8`,
+          runsCount: sql<number>`count(*)::int`,
+        })
+        .from(pipelineRuns)
+        .where(gte(pipelineRuns.startedAt, since30d)),
+      db
+        .select({
+          sourceId: articles.sourceId,
+          published: sql<number>`count(*) FILTER (WHERE ${articles.status} = 'PUBLISHED')::int`,
+          junk: sql<number>`count(*) FILTER (WHERE ${articles.status} = 'HIDDEN_JUNK')::int`,
+        })
+        .from(articles)
+        .groupBy(articles.sourceId),
+    ]);
+
+    const healthById = new Map(healthRows.map((h) => [h.sourceId, h]));
+    const dbCountsById = new Map(
+      perSourceArticleCounts.map((c) => [c.sourceId, c])
+    );
+
+    const sources = sourcesConfig.map((src) => {
+      const h = healthById.get(src.id);
+      const dbCounts = dbCountsById.get(src.id);
+      const consecutiveFailures = h?.consecutiveFailures ?? 0;
+      const totalPublished = Math.max(
+        h?.totalPublished ?? 0,
+        dbCounts?.published ?? 0
+      );
+      const totalJunk = Math.max(h?.totalJunk ?? 0, dbCounts?.junk ?? 0);
+      const totalFetched = Math.max(
+        h?.totalFetched ?? 0,
+        totalPublished + totalJunk
+      );
+      const processed = totalPublished + totalJunk;
+      const junkRate =
+        processed > 0 ? Math.round((totalJunk / processed) * 100) : 0;
+
+      const status: "OK" | "WARN" | "ERROR" | "IDLE" =
+        consecutiveFailures >= 3
+          ? "ERROR"
+          : consecutiveFailures >= 1
+            ? "WARN"
+            : h?.lastSuccessAt
+              ? "OK"
+              : "IDLE";
+
+      return {
+        id: src.id,
+        name: src.name,
+        type: src.type,
+        rssOnly: Boolean(src.rssOnly),
+        url: src.url,
+        language: src.language,
+        priority: src.priority,
+        status,
+        consecutiveFailures,
+        lastAttemptAt: h?.lastAttemptAt ?? null,
+        lastSuccessAt: h?.lastSuccessAt ?? null,
+        lastError: h?.lastError ?? null,
+        totalFetched,
+        totalPublished,
+        totalJunk,
+        junkRate,
+        totalErrors: h?.totalErrors ?? 0,
+      };
+    });
+
+    const failingSourcesCount = sources.filter(
+      (s) => s.status === "ERROR" || s.status === "WARN"
+    ).length;
+    const healthySourcesCount = sources.length - failingSourcesCount;
+
+    const models = getModelConfig();
+    const articleStats = articleCountsRow[0] ?? {
+      total: 0,
+      last24h: 0,
+      last7d: 0,
+      published: 0,
+      junkUrl: 0,
+      junkAi: 0,
+    };
+    const tokenStats = token30dRow[0] ?? {
+      promptTokens: 0,
+      cachedTokens: 0,
+      completionTokens: 0,
+      embeddingTokens: 0,
+      estimatedCostUsd: 0,
+      runsCount: 0,
+    };
+
+    return NextResponse.json({
+      summary: {
+        articlesTotal: articleStats.total,
+        articles24h: articleStats.last24h,
+        articles7d: articleStats.last7d,
+        publishedTotal: articleStats.published,
+        junkAiTotal: articleStats.junkAi,
+        junkUrlTotal: articleStats.junkUrl,
+        tokens30d: {
+          prompt: tokenStats.promptTokens,
+          cached: tokenStats.cachedTokens,
+          completion: tokenStats.completionTokens,
+          embed: tokenStats.embeddingTokens,
+          total:
+            tokenStats.promptTokens +
+            tokenStats.completionTokens +
+            tokenStats.embeddingTokens,
+          estimatedCostUsd: Number(tokenStats.estimatedCostUsd ?? 0),
+          runsCount: tokenStats.runsCount,
+        },
+        sourcesTotal: sources.length,
+        sourcesHealthy: healthySourcesCount,
+        sourcesFailing: failingSourcesCount,
+      },
+      sources,
+      runs: runsRows.map((r) => ({
+        id: r.id,
+        startedAt: r.startedAt,
+        finishedAt: r.finishedAt,
+        durationMs: r.durationMs,
+        status: r.status,
+        trigger: r.trigger,
+        stage: r.stage,
+        progressText: r.progressText,
+        sourcesTotal: r.sourcesTotal,
+        sourcesFailed: r.sourcesFailed,
+        fetchedCount: r.fetchedCount,
+        newArticlesCount: r.newArticlesCount,
+        urlFilteredCount: r.urlFilteredCount,
+        publishedCount: r.publishedCount,
+        junkCount: r.junkCount,
+        clustersCreated: r.clustersCreated,
+        clustersUpdated: r.clustersUpdated,
+        promptTokens: r.promptTokens,
+        cachedTokens: r.cachedTokens,
+        completionTokens: r.completionTokens,
+        embeddingTokens: r.embeddingTokens,
+        estimatedCostUsd: r.estimatedCostUsd,
+        errorMessage: r.errorMessage,
+        detailsJson: r.detailsJson,
+      })),
+      config: {
+        triageModel: models.triageModel,
+        triageProvider: getProviderForModel(models.triageModel),
+        rewriteModel: models.rewriteModel,
+        rewriteProvider: getProviderForModel(models.rewriteModel),
+        embeddingModel: models.embeddingModel,
+        embeddingProvider: getProviderForModel(models.embeddingModel),
+        triageBatchSize: PIPELINE_CONSTANTS.TRIAGE_CHUNK_SIZE,
+        rewriteBatchSize: PIPELINE_CONSTANTS.REWRITE_CHUNK_SIZE,
+        rewriteConcurrency: PIPELINE_CONSTANTS.REWRITE_CONCURRENCY,
+        scrapeConcurrency: PIPELINE_CONSTANTS.SCRAPE_CONCURRENCY,
+        maxArticlesPerRun: getMaxArticlesPerRun(),
+        clusterThreshold: getClusterThreshold(),
+        clusterWindowDays: PIPELINE_CONSTANTS.CLUSTER_WINDOW_DAYS,
+        truncateNormalChars: PIPELINE_CONSTANTS.TRUNCATE_NORMAL_CHARS,
+        truncateClickbaitChars: PIPELINE_CONSTANTS.TRUNCATE_CLICKBAIT_CHARS,
+        urlFilterPatterns: JUNK_URL_PATTERNS.map((r) => r.source),
+      },
+      feedback: feedbackRows,
+    });
+  } catch (error) {
+    console.error("[api/system] GET failed:", error);
+    return NextResponse.json(
+      { error: "Nepodařilo se načíst systémová data." },
+      { status: 500 }
+    );
+  }
+}

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractValidHttpsImageUrl,
   loadSourcesConfig,
   matchesJunkUrlFilter,
   normalizeArticleUrl,
+  safePublishedDate,
+  sanitizeRssXml,
   truncateInvertedPyramid,
 } from "@/lib/sources";
 import {
@@ -16,13 +19,40 @@ import {
   triageB1BatchSchema,
 } from "@/lib/ai/prompts";
 
-describe("sources, URL pre-filter & inverted pyramid", () => {
+describe("sources, URL pre-filter, XML sanitize, images & inverted pyramid", () => {
   it("loads and validates config/sources.json", async () => {
     const sources = await loadSourcesConfig();
     expect(sources.length).toBeGreaterThanOrEqual(8);
     expect(sources.some((s) => s.type === "rss")).toBe(true);
     expect(sources.some((s) => s.type === "scrape")).toBe(true);
     expect(sources.some((s) => s.id === "mc-praha-6")).toBe(true);
+  });
+
+  it("sanitizes unescaped ampersands in malformed RSS XML (kurzy.cz)", () => {
+    const raw =
+      '<?xml version="1.0" encoding="windows-1250"?><rss><item><link>https://www.kurzy.cz/zpravy/?a=1&b=2&amp;c=3</link></item></rss>';
+    const clean = sanitizeRssXml(raw);
+    expect(clean).toContain('encoding="utf-8"');
+    expect(clean).toContain("?a=1&amp;b=2&amp;c=3");
+  });
+
+  it("validates HTTPS image URLs and rejects HTTP/SVG/pixels", () => {
+    expect(
+      extractValidHttpsImageUrl("https://cdn.example.cz/photo.jpg")
+    ).toBe("https://cdn.example.cz/photo.jpg");
+    expect(extractValidHttpsImageUrl("http://insecure.cz/a.jpg")).toBeNull();
+    expect(extractValidHttpsImageUrl("https://cdn.example.cz/logo.svg")).toBeNull();
+    expect(extractValidHttpsImageUrl("https://cdn.example.cz/1x1.gif")).toBeNull();
+  });
+
+  it("clamps future publication timestamps to now", () => {
+    const now = new Date("2026-12-11T20:00:00Z");
+    const past = new Date("2026-12-11T18:00:00Z");
+    const future = new Date("2026-12-12T05:00:00Z");
+
+    expect(safePublishedDate(past, now).getTime()).toBe(past.getTime());
+    expect(safePublishedDate(future, now).getTime()).toBe(now.getTime());
+    expect(safePublishedDate("invalid-date", now).getTime()).toBe(now.getTime());
   });
 
   it("filters obvious junk URLs deterministically in Step 0", () => {

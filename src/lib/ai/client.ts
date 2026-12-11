@@ -106,6 +106,73 @@ export function getModelConfig() {
   };
 }
 
+export function getProviderForModel(model: string): "Google Gemini" | "OpenAI" {
+  const lower = model.toLowerCase();
+  return lower.startsWith("gemini-") || lower.startsWith("models/gemini-")
+    ? "Google Gemini"
+    : "OpenAI";
+}
+
+interface ModelRatePer1M {
+  input: number;
+  cachedInput: number;
+  output: number;
+}
+
+function getChatRate(model: string): ModelRatePer1M {
+  const m = model.toLowerCase();
+  if (m.includes("gpt-6-luna") || m.includes("luna")) {
+    return { input: 0.1, cachedInput: 0.01, output: 0.5 };
+  }
+  if (m.includes("gpt-6.1-terra") || m.includes("terra")) {
+    return { input: 1.0, cachedInput: 0.05, output: 5.0 };
+  }
+  if (m.includes("gemini-2.5-flash-lite")) {
+    return { input: 0.1, cachedInput: 0.01, output: 0.4 };
+  }
+  if (m.includes("gemini-2.5-flash")) {
+    return { input: 0.15, cachedInput: 0.015, output: 0.6 };
+  }
+  if (m.includes("gpt-4o-mini")) {
+    return { input: 0.15, cachedInput: 0.075, output: 0.6 };
+  }
+  return { input: 0.15, cachedInput: 0.02, output: 0.6 };
+}
+
+function getEmbedRatePer1M(model: string): number {
+  const m = model.toLowerCase();
+  if (m.includes("text-embedding-3-small")) return 0.02;
+  if (m.includes("text-embedding-3-large")) return 0.13;
+  if (m.includes("gemini-embedding")) return 0.15;
+  return 0.02;
+}
+
+export function estimateRunCostUsd(
+  totals: ReturnType<TokenUsageTracker["getTotals"]>
+): number {
+  const { triageModel, rewriteModel, embeddingModel } = getModelConfig();
+  const triageRate = getChatRate(triageModel);
+  const rewriteRate = getChatRate(rewriteModel);
+  const embedRate = getEmbedRatePer1M(embeddingModel);
+
+  const calcStage = (stage: StageTokenUsage, rate: ModelRatePer1M) => {
+    const uncachedInput = Math.max(0, stage.promptTokens - stage.cachedTokens);
+    return (
+      (uncachedInput / 1_000_000) * rate.input +
+      (stage.cachedTokens / 1_000_000) * rate.cachedInput +
+      (stage.completionTokens / 1_000_000) * rate.output
+    );
+  };
+
+  const cost =
+    calcStage(totals.byStage.triageB1, triageRate) +
+    calcStage(totals.byStage.rewriteB2, triageRate) +
+    calcStage(totals.byStage.synthesizeD, rewriteRate) +
+    (totals.embeddingTokens / 1_000_000) * embedRate;
+
+  return Math.round(cost * 1_000_000) / 1_000_000;
+}
+
 let cachedOpenAI: OpenAI | null = null;
 let cachedGeminiOpenAI: OpenAI | null = null;
 

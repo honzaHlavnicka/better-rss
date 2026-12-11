@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { runNewsPipeline } from "@/lib/pipeline";
+import { runNewsPipeline, startNewsPipelineAsync } from "@/lib/pipeline";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -19,7 +19,16 @@ async function handleCron(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const { searchParams } = new URL(request.url);
+  const isAsync =
+    searchParams.get("async") === "1" || searchParams.get("async") === "true";
+
   try {
+    if (isAsync) {
+      const started = await startNewsPipelineAsync("cron");
+      return NextResponse.json(started, { status: 202 });
+    }
+
     const summary = await runNewsPipeline("cron");
     return NextResponse.json(summary, {
       status: summary.status === "SKIPPED_LOCKED" ? 202 : 200,

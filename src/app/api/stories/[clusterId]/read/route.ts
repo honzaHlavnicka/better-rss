@@ -1,12 +1,20 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
-import { userArticleStates } from "@/db/schema";
+import {
+  userArticleStates,
+  type UserArticleStateStatus,
+} from "@/db/schema";
 import { requireSessionUser } from "@/lib/auth";
 
-const readSchema = z.object({
-  isRead: z.boolean(),
-});
+const statePayloadSchema = z.union([
+  z.object({
+    status: z.enum(["UNREAD", "SEEN", "READ"]),
+  }),
+  z.object({
+    isRead: z.boolean(),
+  }),
+]);
 
 export async function PATCH(
   request: Request,
@@ -21,41 +29,49 @@ export async function PATCH(
 
   try {
     const body = await request.json();
-    const parsed = readSchema.safeParse(body);
+    const parsed = statePayloadSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "Neplatný parametr isRead." },
+        { error: "Neplatný stav článku (očekáváno UNREAD | SEEN | READ)." },
         { status: 400 }
       );
     }
 
-    const readAt = parsed.data.isRead ? new Date() : null;
+    const nextStatus: UserArticleStateStatus =
+      "status" in parsed.data
+        ? parsed.data.status
+        : parsed.data.isRead
+          ? "READ"
+          : "UNREAD";
+
+    const readAt = nextStatus === "READ" ? new Date() : null;
 
     await db
       .insert(userArticleStates)
       .values({
         userId: user.id,
         clusterId,
-        isRead: parsed.data.isRead,
+        status: nextStatus,
         readAt,
       })
       .onConflictDoUpdate({
         target: [userArticleStates.userId, userArticleStates.clusterId],
         set: {
-          isRead: parsed.data.isRead,
+          status: nextStatus,
           readAt,
         },
       });
 
     return NextResponse.json({
       clusterId,
-      isRead: parsed.data.isRead,
+      status: nextStatus,
+      isRead: nextStatus === "READ",
       readAt,
     });
   } catch (error) {
     console.error("[api/stories/read] PATCH failed:", error);
     return NextResponse.json(
-      { error: "Nepodařilo se aktualizovat stav přečtení." },
+      { error: "Nepodařilo se aktualizovat stav článku." },
       { status: 500 }
     );
   }
