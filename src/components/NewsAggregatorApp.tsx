@@ -528,7 +528,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
       <div className="border-t border-[var(--border-subtle)] px-4 py-3.5">
         {lastRun && (
           <p className="font-meta mb-2.5 text-[10px] text-[var(--text-muted)]">
-            Sklizeň: {formatRelativeTimeCs(lastRun.finishedAt ?? lastRun.startedAt)}
+            Aktualizace: {formatRelativeTimeCs(lastRun.finishedAt ?? lastRun.startedAt)}
           </p>
         )}
 
