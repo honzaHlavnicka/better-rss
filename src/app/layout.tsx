@@ -21,9 +21,8 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "PŘEHLED — Anti-Clickbait Zprávy",
-  description:
-    "Věcný zpravodajský přehled bez bulváru a clickbaitu. Fakta v obrácené pyramidě.",
+  title: "PŘEHLED",
+  description: "Věcný zpravodajský přehled. Fakta v obrácené pyramidě.",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,

@@ -67,9 +67,6 @@ export function LoginForm({ allowRegistration }: LoginFormProps) {
             </span>
             <span className="inline-block h-1.5 w-6 bg-[var(--accent)]" />
           </div>
-          <p className="font-meta mt-1 text-[var(--text-muted)]">
-            Anti-clickbait zpravodajský agregátor
-          </p>
         </div>
 
         <h1 className="font-editorial mt-6 text-xl font-medium text-[var(--text-primary)]">

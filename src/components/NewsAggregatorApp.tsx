@@ -386,17 +386,12 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
       <div>
         {/* Editorial Masthead */}
         <div className="border-b border-[var(--border-subtle)] px-5 py-5">
-          <div className="flex items-baseline justify-between">
+          <div className="flex items-center justify-between">
             <span className="font-editorial text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
               PŘEHLED
             </span>
-            <span className="font-meta text-[10px] text-[var(--accent)]">
-              LIVE
-            </span>
+            <span className="inline-block h-1.5 w-5 bg-[var(--accent)]" />
           </div>
-          <p className="font-meta mt-1 text-[var(--text-muted)]">
-            Anti-clickbait edice
-          </p>
         </div>
 
         {/* Primary navigation */}

@@ -1,7 +1,7 @@
 {
-  "name": "PŘEHLED — Anti-Clickbait Zprávy",
+  "name": "PŘEHLED",
   "short_name": "PŘEHLED",
-  "description": "Chytrý anti-clickbaitový agregátor zpráv ve stylu obrácené pyramidy.",
+  "description": "Věcný zpravodajský přehled ve stylu obrácené pyramidy.",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
