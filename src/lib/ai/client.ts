@@ -62,9 +62,9 @@ export class TokenUsageTracker {
 
 export function getModelConfig() {
   return {
-    triageModel: process.env.AI_TRIAGE_MODEL ?? "gpt-5-nano",
+    triageModel: process.env.AI_TRIAGE_MODEL ?? "gpt-6-luna",
     embeddingModel: process.env.AI_EMBEDDING_MODEL ?? "text-embedding-3-small",
-    rewriteModel: process.env.AI_REWRITE_MODEL ?? "gpt-5-mini",
+    rewriteModel: process.env.AI_REWRITE_MODEL ?? "gpt-6.1-terra",
   };
 }
 

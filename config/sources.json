@@ -75,31 +75,32 @@
     "id": "mc-praha-6",
     "name": "MČ Praha 6",
     "type": "scrape",
-    "url": "https://www.praha6.cz/aktuality",
+    "url": "https://www.praha6.cz/cs/zpravodajstvi/zpravodajstvi-rozcestnik.html",
     "language": "cs",
     "priority": 10,
     "selectors": {
-      "listItem": "article, .news-item, .aktuality-item, .list-item",
-      "title": "h2, h3, .title, a",
-      "link": "a[href]",
-      "snippet": "p, .perex, .anotace",
-      "content": "main article, .article-content, .detail-text, main"
+      "listItem": "article",
+      "title": "h2 a, h3 a, .h a",
+      "link": "h2 a[href], h3 a[href], .h a[href]",
+      "snippet": ".article_text, p",
+      "content": "article, main"
     }
   },
   {
-    "id": "praha-eu",
-    "name": "Magistrát hl. m. Prahy",
-    "type": "scrape",
-    "url": "https://praha.eu/w/aktuality",
+    "id": "idnes-praha",
+    "name": "iDNES Praha",
+    "type": "rss",
+    "url": "https://servis.idnes.cz/rss.aspx?c=praha",
     "language": "cs",
-    "priority": 9,
-    "selectors": {
-      "listItem": "article, .card, .news-list-item",
-      "title": "h2, h3, .card-title",
-      "link": "a[href]",
-      "snippet": "p, .card-text, .perex",
-      "content": "article, .article-body, main"
-    }
+    "priority": 8
+  },
+  {
+    "id": "prazsky-denik",
+    "name": "Pražský deník",
+    "type": "rss",
+    "url": "https://prazsky.denik.cz/rss/zpravy_region.html",
+    "language": "cs",
+    "priority": 8
   },
   {
     "id": "pid-info",
