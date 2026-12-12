@@ -3,6 +3,7 @@ import { desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { pipelineRuns } from "@/db/schema";
 import { requireSessionUser } from "@/lib/auth";
+import { cleanupStaleRunningRuns } from "@/lib/pipeline";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +17,8 @@ export async function GET(request: Request) {
   const runId = searchParams.get("runId");
 
   try {
+    await cleanupStaleRunningRuns();
+
     const rows = runId
       ? await db
           .select()

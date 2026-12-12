@@ -4,6 +4,7 @@ import {
   loadSourcesConfig,
   matchesJunkUrlFilter,
   normalizeArticleUrl,
+  parseCzechCardDate,
   safePublishedDate,
   sanitizeRssXml,
   truncateInvertedPyramid,
@@ -28,12 +29,25 @@ import {
 import { STORY_CATEGORIES } from "@/lib/constants";
 
 describe("sources, URL pre-filter, XML sanitize, images & inverted pyramid", () => {
-  it("loads and validates config/sources.json", async () => {
+  it("loads and validates unified 19-source config/sources.json", async () => {
     const sources = await loadSourcesConfig();
-    expect(sources.length).toBeGreaterThanOrEqual(8);
+    expect(sources.length).toBe(19);
     expect(sources.some((s) => s.type === "rss")).toBe(true);
     expect(sources.some((s) => s.type === "scrape")).toBe(true);
     expect(sources.some((s) => s.id === "mc-praha-6")).toBe(true);
+    expect(sources.some((s) => s.id === "mesec-cz")).toBe(true);
+    expect(sources.some((s) => s.id === "idnes-praha" && s.url.includes("c=prahah"))).toBe(true);
+  });
+
+  it("parses Czech card dates including non-breaking spaces", () => {
+    const now = new Date(2026, 11, 12, 16, 0, 0);
+    const parsed = parseCzechCardDate("11.\u00a012.\u00a02026", now);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.getFullYear()).toBe(2026);
+    expect(parsed!.getMonth()).toBe(11);
+    expect(parsed!.getDate()).toBe(11);
+    expect(parsed!.getHours()).toBe(12);
+    expect(parseCzechCardDate("no date here", now)).toBeNull();
   });
 
   it("sanitizes unescaped ampersands in malformed RSS XML (kurzy.cz)", () => {

@@ -16,10 +16,26 @@
     "priority": 10
   },
   {
+    "id": "ceske-noviny",
+    "name": "České noviny (ČTK)",
+    "type": "rss",
+    "url": "https://www.ceskenoviny.cz/sluzby/rss/zpravy.php",
+    "language": "cs",
+    "priority": 10
+  },
+  {
     "id": "seznam-zpravy",
     "name": "Seznam Zprávy",
     "type": "rss",
     "url": "https://www.seznamzpravy.cz/rss",
+    "language": "cs",
+    "priority": 8
+  },
+  {
+    "id": "novinky",
+    "name": "Novinky.cz",
+    "type": "rss",
+    "url": "https://www.novinky.cz/rss",
     "language": "cs",
     "priority": 7
   },
@@ -28,6 +44,14 @@
     "name": "E15",
     "type": "rss",
     "url": "https://www.e15.cz/rss",
+    "language": "cs",
+    "priority": 8
+  },
+  {
+    "id": "mesec-cz",
+    "name": "Měšec.cz",
+    "type": "rss",
+    "url": "https://www.mesec.cz/rss/clanky/",
     "language": "cs",
     "priority": 8
   },
@@ -45,7 +69,7 @@
     "type": "rss",
     "url": "https://www.root.cz/rss/clanky/",
     "language": "cs",
-    "priority": 8
+    "priority": 9
   },
   {
     "id": "bbc-world",
@@ -56,6 +80,23 @@
     "priority": 9
   },
   {
+    "id": "the-guardian",
+    "name": "The Guardian",
+    "type": "rss",
+    "url": "https://www.theguardian.com/world/rss",
+    "language": "en",
+    "priority": 8,
+    "rssOnly": true
+  },
+  {
+    "id": "dw-news",
+    "name": "Deutsche Welle",
+    "type": "rss",
+    "url": "https://rss.dw.com/rdf/rss-en-all",
+    "language": "en",
+    "priority": 8
+  },
+  {
     "id": "ars-technica",
     "name": "Ars Technica",
     "type": "rss",
@@ -64,12 +105,21 @@
     "priority": 9
   },
   {
-    "id": "mit-tech-review",
-    "name": "MIT Technology Review",
+    "id": "bleeping-computer",
+    "name": "BleepingComputer",
     "type": "rss",
-    "url": "https://www.technologyreview.com/feed/",
+    "url": "https://www.bleepingcomputer.com/feed/",
     "language": "en",
-    "priority": 9
+    "priority": 9,
+    "rssOnly": true
+  },
+  {
+    "id": "the-verge",
+    "name": "The Verge",
+    "type": "rss",
+    "url": "https://www.theverge.com/rss/index.xml",
+    "language": "en",
+    "priority": 7
   },
   {
     "id": "mc-praha-6",
@@ -85,14 +135,6 @@
       "snippet": ".article_text, p",
       "content": "article, main"
     }
-  },
-  {
-    "id": "mesec-cz",
-    "name": "Měšec.cz",
-    "type": "rss",
-    "url": "https://www.mesec.cz/rss/clanky/",
-    "language": "cs",
-    "priority": 8
   },
   {
     "id": "idnes-praha",

@@ -12,6 +12,8 @@ import {
   type UserArticleStateStatus,
 } from "@/db/schema";
 import { requireSessionUser } from "@/lib/auth";
+import { cleanupStaleRunningRuns } from "@/lib/pipeline";
+import { loadSourcesConfig } from "@/lib/sources";
 
 export const dynamic = "force-dynamic";
 
@@ -86,7 +88,7 @@ export async function GET(request: Request) {
       )`
     );
 
-    const rows = await db
+    const rawRows = await db
       .select({
         id: storyClusters.id,
         headlineCs: storyClusters.headlineCs,
@@ -115,9 +117,11 @@ export async function GET(request: Request) {
           ? desc(userArticleStates.readAt)
           : desc(storyClusters.latestPublishedAt)
       )
-      .limit(limit)
+      .limit(limit + 1)
       .offset(offset);
 
+    const hasMore = rawRows.length > limit;
+    const rows = hasMore ? rawRows.slice(0, limit) : rawRows;
     const clusterIds = rows.map((r) => r.id);
 
     const clusterArticles =
@@ -209,6 +213,10 @@ export async function GET(request: Request) {
       };
     });
 
+    await cleanupStaleRunningRuns();
+    const activeSources = await loadSourcesConfig();
+    const activeSourceIds = activeSources.map((s) => s.id);
+
     const [
       unreadCountRow,
       seenCountRow,
@@ -263,10 +271,17 @@ export async function GET(request: Request) {
         .select({ count: sql<number>`count(*)::int` })
         .from(articles)
         .where(eq(articles.status, "HIDDEN_JUNK")),
-      db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(sourceHealth)
-        .where(gte(sourceHealth.consecutiveFailures, 3)),
+      activeSourceIds.length > 0
+        ? db
+            .select({ count: sql<number>`count(*)::int` })
+            .from(sourceHealth)
+            .where(
+              and(
+                inArray(sourceHealth.sourceId, activeSourceIds),
+                gte(sourceHealth.consecutiveFailures, 3)
+              )
+            )
+        : Promise.resolve([{ count: 0 }]),
       db
         .select({
           id: pipelineRuns.id,
@@ -290,6 +305,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       stories,
+      hasMore,
       counts: {
         unread: unreadCountRow[0]?.count ?? 0,
         seen: seenCountRow[0]?.count ?? 0,

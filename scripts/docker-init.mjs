@@ -36,6 +36,20 @@ async function main() {
     await migrate(db, { migrationsFolder });
     console.log("[init] Database migrations up to date.");
 
+    // Recover any pipeline_runs left stuck in RUNNING after an unclean restart
+    const recovered = await pool.query(
+      `UPDATE pipeline_runs
+       SET status = 'FAILED',
+           finished_at = NOW(),
+           stage = 'Přerušeno',
+           progress_text = 'Běh byl přerušen restartem serveru.',
+           error_message = COALESCE(error_message, 'Běh byl přerušen restartem serveru.')
+       WHERE status = 'RUNNING'`
+    );
+    if (recovered.rowCount && recovered.rowCount > 0) {
+      console.log(`[init] Marked ${recovered.rowCount} stale RUNNING pipeline run(s) as FAILED.`);
+    }
+
     // Idempotent initial admin user seed
     const seedEmail = process.env.SEED_ADMIN_EMAIL?.trim().toLowerCase();
     const seedPassword = process.env.SEED_ADMIN_PASSWORD;

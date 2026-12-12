@@ -1,4 +1,4 @@
-import { and, cosineDistance, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, asc, cosineDistance, desc, eq, gte, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   articles,
@@ -69,9 +69,7 @@ export interface PipelineRunSummary {
 }
 
 declare global {
-  // eslint-disable-next-line no-var
   var __pipelineRunning: boolean | undefined;
-  // eslint-disable-next-line no-var
   var __activePipelineRunId: string | undefined;
 }
 
@@ -187,10 +185,8 @@ async function findCandidateClustersInWindow(
   const windowStart = new Date(
     Date.now() - PIPELINE_CONSTANTS.CLUSTER_WINDOW_DAYS * 24 * 60 * 60 * 1000
   );
-  const similarityExpr = sql<number>`1 - (${cosineDistance(
-    storyClusters.embedding,
-    embedding
-  )})`;
+  const distanceExpr = cosineDistance(storyClusters.embedding, embedding);
+  const maxDistance = 1 - minThreshold;
 
   const matches = await db
     .select({
@@ -199,16 +195,16 @@ async function findCandidateClustersInWindow(
       category: storyClusters.category,
       latestPublishedAt: storyClusters.latestPublishedAt,
       embedding: storyClusters.embedding,
-      similarity: similarityExpr,
+      distance: distanceExpr,
     })
     .from(storyClusters)
     .where(
       and(
         gte(storyClusters.updatedAt, windowStart),
-        sql`1 - (${cosineDistance(storyClusters.embedding, embedding)}) >= ${minThreshold}`
+        sql`${distanceExpr} <= ${maxDistance}`
       )
     )
-    .orderBy(desc(similarityExpr))
+    .orderBy(asc(distanceExpr))
     .limit(limit);
 
   return matches.map((m) => ({
@@ -217,7 +213,7 @@ async function findCandidateClustersInWindow(
     category: m.category,
     latestPublishedAt: m.latestPublishedAt.toISOString(),
     embedding: m.embedding,
-    similarity: Number(m.similarity),
+    similarity: 1 - Number(m.distance),
     isVirtual: false,
   }));
 }
@@ -422,12 +418,69 @@ async function flushSourceHealthDeltas(
   }
 }
 
+const STALE_RUN_TIMEOUT_MS = 15 * 60 * 1000;
+
+/**
+ * Mark orphaned RUNNING rows in pipeline_runs as FAILED so the UI never polls
+ * indefinitely after a container restart or unhandled crash.
+ */
+export async function cleanupStaleRunningRuns(): Promise<number> {
+  const now = new Date();
+  const staleCutoff = new Date(now.getTime() - STALE_RUN_TIMEOUT_MS);
+  const msg = "Běh byl přerušen restartem serveru nebo vypršením času.";
+
+  try {
+    const condition =
+      global.__pipelineRunning && global.__activePipelineRunId
+        ? and(
+            eq(pipelineRuns.status, "RUNNING"),
+            or(
+              ne(pipelineRuns.id, global.__activePipelineRunId),
+              lt(pipelineRuns.startedAt, staleCutoff)
+            )
+          )
+        : eq(pipelineRuns.status, "RUNNING");
+
+    const cleaned = await db
+      .update(pipelineRuns)
+      .set({
+        status: "FAILED",
+        finishedAt: now,
+        stage: "Přerušeno",
+        progressText: msg,
+        errorMessage: msg,
+      })
+      .where(condition)
+      .returning({ id: pipelineRuns.id });
+
+    if (cleaned.length > 0) {
+      if (
+        global.__activePipelineRunId &&
+        cleaned.some((r) => r.id === global.__activePipelineRunId)
+      ) {
+        global.__pipelineRunning = false;
+        global.__activePipelineRunId = undefined;
+      }
+      console.warn(
+        `[pipeline] Cleaned up ${cleaned.length} stale RUNNING pipeline_runs row(s).`
+      );
+    }
+
+    return cleaned.length;
+  } catch (err) {
+    console.warn("[pipeline] cleanupStaleRunningRuns failed:", err);
+    return 0;
+  }
+}
+
 /**
  * Create a RUNNING pipeline_runs record immediately and trigger pipeline asynchronously.
  */
 export async function startNewsPipelineAsync(
   trigger: "cron" | "manual" = "manual"
 ): Promise<{ runId: string; status: "RUNNING" | "ALREADY_RUNNING" }> {
+  await cleanupStaleRunningRuns();
+
   if (global.__pipelineRunning && global.__activePipelineRunId) {
     return {
       runId: global.__activePipelineRunId,
@@ -464,6 +517,7 @@ export async function runNewsPipeline(
   trigger: "cron" | "manual" = "cron"
 ): Promise<PipelineRunSummary> {
   const tracker = new TokenUsageTracker();
+  await cleanupStaleRunningRuns();
 
   if (global.__pipelineRunning) {
     return {

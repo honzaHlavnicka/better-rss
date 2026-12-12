@@ -1,35 +1,9 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import Link from "next/link";
-import * as Dialog from "@radix-ui/react-dialog";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { signOut } from "next-auth/react";
-import {
-  Activity,
-  Archive,
-  Bookmark,
-  CheckCheck,
-  CheckCircle2,
-  Inbox,
-  Keyboard,
-  LogOut,
-  Menu,
-  RefreshCw,
-  Search,
-  Settings2,
-  Trash2,
-  User,
-  X,
-} from "lucide-react";
-import { STORY_CATEGORIES } from "@/lib/constants";
-import { formatRelativeTimeCs } from "@/lib/format";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Archive, ChevronDown, X } from "lucide-react";
+import { useFeedKeyboardShortcuts } from "@/hooks/useFeedKeyboardShortcuts";
+import { usePipelinePolling } from "@/hooks/usePipelinePolling";
 import type {
   ArticleStateStatus,
   FeedViewMode,
@@ -38,21 +12,19 @@ import type {
   StoryClusterDTO,
   UserListDTO,
 } from "@/types/news";
+import { CategoryFilterBar } from "./feed/CategoryFilterBar";
+import { FeedHeader } from "./feed/FeedHeader";
+import { FeedSidebar, type FeedCounts } from "./feed/FeedSidebar";
 import { JunkView } from "./JunkView";
 import { KeyboardShortcutsDialog } from "./KeyboardShortcutsDialog";
 import { ListsManagerDialog } from "./ListsManagerDialog";
 import { StoryItem } from "./StoryItem";
-import { ThemeToggle } from "./ThemeToggle";
 
 interface NewsAggregatorAppProps {
   userEmail: string;
 }
 
-const ORDERED_CATEGORIES = [
-  "Vše",
-  "Praha 6 & Praha",
-  ...STORY_CATEGORIES.filter((c) => c !== "Praha 6 & Praha"),
-] as const;
+const PAGE_SIZE = 60;
 
 export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
   const [view, setView] = useState<FeedViewMode>("unread");
@@ -62,9 +34,11 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
   const [debouncedQuery, setDebouncedQuery] = useState("");
 
   const [stories, setStories] = useState<StoryClusterDTO[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [junkItems, setJunkItems] = useState<JunkArticleDTO[]>([]);
   const [lists, setLists] = useState<UserListDTO[]>([]);
-  const [counts, setCounts] = useState({
+  const [counts, setCounts] = useState<FeedCounts>({
     unread: 0,
     seen: 0,
     read: 0,
@@ -74,7 +48,9 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
   const [lastRun, setLastRun] = useState<PipelineRunDTO | null>(null);
 
   const [loading, setLoading] = useState(true);
-  const [dismissingIds, setDismissingIds] = useState<Record<string, boolean>>({});
+  const [dismissingIds, setDismissingIds] = useState<Record<string, boolean>>(
+    {}
+  );
   const [clearingSeen, setClearingSeen] = useState(false);
 
   // Desktop keyboard focus state
@@ -90,22 +66,12 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
     previousStatus: ArticleStateStatus;
   } | null>(null);
 
-  // Async pipeline polling state
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
-  const [pipelineStage, setPipelineStage] = useState<string | null>(null);
-  const [pipelineProgressText, setPipelineProgressText] = useState<
-    string | null
-  >(null);
-  const [pipelineBanner, setPipelineBanner] = useState<string | null>(null);
-
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [listsDialogOpen, setListsDialogOpen] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
-
-  const pipelineRunning = Boolean(activeRunId);
 
   // Debounce search query
   useEffect(() => {
@@ -127,8 +93,28 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
     }
   }, []);
 
+  const buildStoriesParams = useCallback(
+    (offset: number) => {
+      const params = new URLSearchParams();
+      params.set("view", view);
+      if (view === "list" && activeListId) params.set("listId", activeListId);
+      if (category !== "Vše") params.set("category", category);
+      if (debouncedQuery) params.set("q", debouncedQuery);
+      params.set("limit", String(PAGE_SIZE));
+      if (offset > 0) params.set("offset", String(offset));
+      return params;
+    },
+    [view, activeListId, category, debouncedQuery]
+  );
+
+  // Ref to avoid circular dependency between fetchContent and usePipelinePolling
+  const resumeIfRunningRef = useRef<(run: PipelineRunDTO | null) => void>(
+    () => {}
+  );
+
   const fetchContent = useCallback(async () => {
     setLoading(true);
+    setHasMore(false);
     try {
       if (view === "junk") {
         const params = new URLSearchParams();
@@ -144,38 +130,48 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
         if (metaRes.ok) {
           const meta = await metaRes.json();
           if (meta.counts) setCounts(meta.counts);
-          if (meta.lastRun) setLastRun(meta.lastRun);
+          if (meta.lastRun) {
+            setLastRun(meta.lastRun);
+            resumeIfRunningRef.current(meta.lastRun);
+          }
         }
       } else {
-        const params = new URLSearchParams();
-        params.set("view", view);
-        if (view === "list" && activeListId) params.set("listId", activeListId);
-        if (category !== "Vše") params.set("category", category);
-        if (debouncedQuery) params.set("q", debouncedQuery);
-        params.set("limit", "60");
-
+        const params = buildStoriesParams(0);
         const res = await fetch(`/api/stories?${params.toString()}`, {
           cache: "no-store",
         });
         if (res.ok) {
           const data = await res.json();
           setStories(data.stories ?? []);
+          setHasMore(Boolean(data.hasMore));
           if (data.counts) setCounts(data.counts);
           if (data.lastRun) {
             setLastRun(data.lastRun);
-            // Resume live polling automatically if a run is currently RUNNING
-            if (data.lastRun.status === "RUNNING") {
-              setActiveRunId(data.lastRun.id);
-              setPipelineStage(data.lastRun.stage ?? "Aktualizuji");
-              setPipelineProgressText(data.lastRun.progressText ?? null);
-            }
+            resumeIfRunningRef.current(data.lastRun);
           }
         }
       }
     } finally {
       setLoading(false);
     }
-  }, [view, activeListId, category, debouncedQuery]);
+  }, [view, debouncedQuery, buildStoriesParams]);
+
+  const {
+    pipelineRunning,
+    pipelineStage,
+    pipelineProgressText,
+    pipelineBanner,
+    resumeIfRunning,
+    triggerManualRefresh,
+    dismissBanner,
+  } = usePipelinePolling({
+    onCompleted: fetchContent,
+    onLastRunChange: setLastRun,
+  });
+
+  useEffect(() => {
+    resumeIfRunningRef.current = resumeIfRunning;
+  }, [resumeIfRunning]);
 
   useEffect(() => {
     fetchLists();
@@ -185,57 +181,28 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
     fetchContent();
   }, [fetchContent]);
 
-  // Poll /api/pipeline/status every 3 seconds while a background run is active
-  useEffect(() => {
-    if (!activeRunId) return;
-    let cancelled = false;
-
-    const poll = async () => {
-      try {
-        const res = await fetch(
-          `/api/pipeline/status?runId=${encodeURIComponent(activeRunId)}`,
-          { cache: "no-store" }
-        );
-        if (!res.ok || cancelled) return;
-        const data = await res.json();
-        const run: PipelineRunDTO | null = data.run ?? null;
-        if (!run || cancelled) return;
-
-        setLastRun(run);
-        setPipelineStage(run.stage ?? null);
-        setPipelineProgressText(run.progressText ?? null);
-
-        if (run.status === "COMPLETED") {
-          setActiveRunId(null);
-          setPipelineStage(null);
-          setPipelineProgressText(null);
-          const totalTokens =
-            (run.promptTokens ?? 0) +
-            (run.completionTokens ?? 0) +
-            (run.embeddingTokens ?? 0);
-          setPipelineBanner(
-            `Aktualizováno: +${run.publishedCount} článků (${run.clustersCreated ?? 0} nových událostí, ${run.junkCount} vyřazeno, ${totalTokens.toLocaleString("cs-CZ")} tokenů).`
-          );
-          await fetchContent();
-        } else if (run.status === "FAILED") {
-          setActiveRunId(null);
-          setPipelineStage(null);
-          setPipelineProgressText(null);
-          setPipelineBanner(
-            `Aktualizace selhala: ${run.errorMessage ?? "neznámá chyba"}`
-          );
-        }
-      } catch {
-        // Ignore transient network blip and retry next tick
-      }
-    };
-
-    const interval = setInterval(poll, 3000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [activeRunId, fetchContent]);
+  async function handleLoadMore() {
+    if (loadingMore || !hasMore || view === "junk") return;
+    setLoadingMore(true);
+    try {
+      const params = buildStoriesParams(stories.length);
+      const res = await fetch(`/api/stories?${params.toString()}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const nextStories: StoryClusterDTO[] = data.stories ?? [];
+      setStories((prev) => {
+        const seenIds = new Set(prev.map((s) => s.id));
+        const uniqueNext = nextStories.filter((s) => !seenIds.has(s.id));
+        return [...prev, ...uniqueNext];
+      });
+      setHasMore(Boolean(data.hasMore));
+      if (data.counts) setCounts(data.counts);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   const handleChangeState = useCallback(
     async (clusterId: string, nextStatus: ArticleStateStatus) => {
@@ -267,7 +234,6 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
         return;
       }
 
-      // Update sidebar counters immediately
       setCounts((prev) => {
         let unread = prev.unread;
         let seen = prev.seen;
@@ -319,6 +285,20 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
     },
     [stories, view]
   );
+
+  useFeedKeyboardShortcuts({
+    view,
+    stories,
+    activeIndex,
+    setActiveIndex,
+    searchInput,
+    setSearchInput,
+    searchInputRef,
+    cardRefs,
+    setOpenSaveClusterId,
+    setShortcutsOpen,
+    onChangeState: handleChangeState,
+  });
 
   async function handleClearSeen() {
     if (clearingSeen || counts.seen === 0) return;
@@ -426,122 +406,6 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
     }
   }
 
-  // Global keyboard shortcuts:
-  // "/" or "Ctrl+K" / "Cmd+K" -> focus search
-  // "j" / "k" -> next / prev card
-  // "v" -> toggle Seen
-  // "e" or "r" -> mark Read
-  // "o" -> open bestArticle in new tab
-  // "s" -> open Save to list popover
-  // "?" -> toggle shortcuts dialog
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      const target = e.target as HTMLElement | null;
-      const isEditable =
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable);
-
-      const isCtrlOrCmdK =
-        (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k";
-      const isSlash =
-        e.key === "/" && !isEditable && !e.metaKey && !e.ctrlKey && !e.altKey;
-
-      if (isCtrlOrCmdK || isSlash) {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-        return;
-      }
-
-      if (
-        e.key === "Escape" &&
-        document.activeElement === searchInputRef.current
-      ) {
-        if (searchInput) {
-          setSearchInput("");
-        } else {
-          searchInputRef.current?.blur();
-        }
-        return;
-      }
-
-      if (isEditable || e.metaKey || e.ctrlKey || e.altKey) return;
-
-      if (e.key === "?") {
-        e.preventDefault();
-        setShortcutsOpen((prev) => !prev);
-        return;
-      }
-
-      if (view === "junk" || stories.length === 0) return;
-
-      const lower = e.key.toLowerCase();
-
-      if (lower === "j") {
-        e.preventDefault();
-        setActiveIndex((prev) => {
-          const next = Math.min(stories.length - 1, prev + 1);
-          const story = stories[next];
-          if (story) {
-            cardRefs.current[story.id]?.scrollIntoView({
-              block: "nearest",
-              behavior: "smooth",
-            });
-          }
-          return next;
-        });
-      } else if (lower === "k") {
-        e.preventDefault();
-        setActiveIndex((prev) => {
-          const next = prev <= 0 ? 0 : prev - 1;
-          const story = stories[next];
-          if (story) {
-            cardRefs.current[story.id]?.scrollIntoView({
-              block: "nearest",
-              behavior: "smooth",
-            });
-          }
-          return next;
-        });
-      } else if (activeIndex >= 0 && activeIndex < stories.length) {
-        const current = stories[activeIndex];
-        if (!current) return;
-
-        if (lower === "v" && current.stateStatus !== "READ") {
-          e.preventDefault();
-          void handleChangeState(
-            current.id,
-            current.stateStatus === "SEEN" ? "UNREAD" : "SEEN"
-          );
-        } else if (lower === "e" || lower === "r") {
-          e.preventDefault();
-          void handleChangeState(
-            current.id,
-            current.stateStatus === "READ" ? "UNREAD" : "READ"
-          );
-        } else if (lower === "o") {
-          e.preventDefault();
-          const best =
-            current.articles.find((a) => a.id === current.bestArticleId) ??
-            current.articles[0];
-          if (best?.url) {
-            window.open(best.url, "_blank", "noopener,noreferrer");
-          }
-        } else if (lower === "s") {
-          e.preventDefault();
-          setOpenSaveClusterId((prev) =>
-            prev === current.id ? null : current.id
-          );
-        }
-      }
-    }
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [searchInput, view, stories, activeIndex, handleChangeState]);
-
   async function handleToggleList(
     clusterId: string,
     listId: string,
@@ -639,32 +503,6 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
     }));
   }
 
-  async function handleManualRefresh() {
-    if (pipelineRunning) return;
-    setPipelineBanner(null);
-    setPipelineStage("Spouštím");
-    setPipelineProgressText("Připravuji aktualizaci…");
-    try {
-      const res = await fetch("/api/pipeline/run", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) {
-        setPipelineStage(null);
-        setPipelineProgressText(null);
-        setPipelineBanner(data.error ?? "Aktualizace se nezdařila.");
-        return;
-      }
-      if (data.runId) {
-        setActiveRunId(data.runId);
-        setPipelineStage("Stahuji zdroje");
-        setPipelineProgressText("Kontroluji zdroje na pozadí…");
-      }
-    } catch {
-      setPipelineStage(null);
-      setPipelineProgressText(null);
-      setPipelineBanner("Chyba spojení při spouštění aktualizace.");
-    }
-  }
-
   const activeList = useMemo(
     () => lists.find((l) => l.id === activeListId) ?? null,
     [lists, activeListId]
@@ -686,228 +524,18 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
   }
 
   const sidebarContent = (
-    <div className="flex h-full flex-col justify-between">
-      <div>
-        {/* Editorial Masthead */}
-        <div className="border-b border-[var(--border-subtle)] px-5 py-5">
-          <div className="flex items-center justify-between">
-            <span className="font-editorial text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-              PŘEHLED
-            </span>
-            <span className="inline-block h-1.5 w-5 bg-[var(--accent)]" />
-          </div>
-        </div>
-
-        {/* Primary navigation */}
-        <nav aria-label="Hlavní navigace" className="px-3 py-4">
-          <ul className="space-y-0.5">
-            <li>
-              <button
-                type="button"
-                onClick={() => selectNav("unread")}
-                className={`flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm transition-colors ${
-                  view === "unread"
-                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Inbox
-                    className={`h-4 w-4 ${view === "unread" ? "text-[var(--accent)]" : ""}`}
-                    strokeWidth={1.75}
-                  />
-                  <span>Nepřečtené</span>
-                </span>
-                <span className="font-meta text-[var(--text-muted)]">
-                  {counts.unread}
-                </span>
-              </button>
-            </li>
-
-            <li>
-              <button
-                type="button"
-                onClick={() => selectNav("read")}
-                className={`flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm transition-colors ${
-                  view === "read"
-                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <CheckCircle2 className="h-4 w-4" strokeWidth={1.75} />
-                  <span>Přečtené</span>
-                </span>
-                <span className="font-meta text-[var(--text-muted)]">
-                  {counts.read}
-                </span>
-              </button>
-            </li>
-
-            <li>
-              <button
-                type="button"
-                onClick={() => selectNav("junk")}
-                className={`flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm transition-colors ${
-                  view === "junk"
-                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Trash2 className="h-4 w-4" strokeWidth={1.75} />
-                  <span>Skrytá složka</span>
-                </span>
-                <span className="font-meta text-[var(--text-muted)]">
-                  {counts.junk}
-                </span>
-              </button>
-            </li>
-
-            <li>
-              <Link
-                href="/system"
-                onClick={() => setMobileNavOpen(false)}
-                className="flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Activity className="h-4 w-4" strokeWidth={1.75} />
-                  <span>Systém &amp; Zdroje</span>
-                </span>
-                {counts.brokenSources > 0 && (
-                  <span
-                    title={`${counts.brokenSources} zdroj(ů) opakovaně selhává`}
-                    className="font-meta inline-flex items-center gap-1 text-[var(--accent)]"
-                  >
-                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                    {counts.brokenSources}
-                  </span>
-                )}
-              </Link>
-            </li>
-          </ul>
-
-          {/* Custom Lists Section */}
-          <div className="mt-7">
-            <div className="mb-2 flex items-center justify-between px-2.5">
-              <span className="font-meta text-[var(--text-muted)]">
-                Moje seznamy
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileNavOpen(false);
-                  setListsDialogOpen(true);
-                }}
-                title="Spravovat seznamy"
-                aria-label="Spravovat seznamy"
-                className="rounded-sm p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Settings2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-              </button>
-            </div>
-
-            {lists.length === 0 ? (
-              <button
-                type="button"
-                onClick={() => setListsDialogOpen(true)}
-                className="w-full rounded-sm px-2.5 py-2 text-left text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                + Vytvořit první seznam
-              </button>
-            ) : (
-              <ul className="space-y-0.5">
-                {lists.map((list) => {
-                  const active = view === "list" && activeListId === list.id;
-                  return (
-                    <li key={list.id}>
-                      <button
-                        type="button"
-                        onClick={() => selectNav("list", list.id)}
-                        className={`flex w-full items-center justify-between rounded-sm px-2.5 py-1.5 text-sm transition-colors ${
-                          active
-                            ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)]"
-                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-2.5">
-                          <Bookmark
-                            className={`h-3.5 w-3.5 shrink-0 ${active ? "text-[var(--accent)]" : ""}`}
-                            strokeWidth={1.75}
-                          />
-                          <span className="truncate">{list.name}</span>
-                        </span>
-                        <span className="font-meta ml-2 text-[var(--text-muted)]">
-                          {list.itemCount}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </nav>
-      </div>
-
-      {/* Bottom account, keyboard hint & status footer */}
-      <div className="border-t border-[var(--border-subtle)] px-4 py-3.5">
-        <div className="mb-2.5 flex items-center justify-between gap-2">
-          {lastRun ? (
-            <p className="font-meta truncate text-[10px] text-[var(--text-muted)]">
-              Aktualizace:{" "}
-              {formatRelativeTimeCs(lastRun.finishedAt ?? lastRun.startedAt)}
-            </p>
-          ) : (
-            <span />
-          )}
-          <button
-            type="button"
-            onClick={() => setShortcutsOpen(true)}
-            title="Klávesové zkratky (?)"
-            aria-label="Zobrazit klávesové zkratky"
-            className="hidden rounded-sm p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] lg:inline-flex"
-          >
-            <Keyboard className="h-3.5 w-3.5" strokeWidth={1.75} />
-          </button>
-        </div>
-
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger asChild>
-            <button
-              type="button"
-              className="flex w-full items-center justify-between gap-2 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <User className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                <span className="truncate">{userEmail}</span>
-              </span>
-            </button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content
-              align="start"
-              sideOffset={6}
-              className="z-50 w-52 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1 text-xs text-[var(--text-primary)]"
-            >
-              <div className="border-b border-[var(--border-subtle)] px-2.5 py-2 text-[var(--text-muted)]">
-                Přihlášen jako
-                <div className="truncate font-medium text-[var(--text-primary)]">
-                  {userEmail}
-                </div>
-              </div>
-              <DropdownMenu.Item
-                onSelect={() => signOut({ callbackUrl: "/login" })}
-                className="mt-1 flex cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-[var(--accent)] outline-none hover:bg-[var(--accent-soft)]"
-              >
-                <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>Odhlásit se</span>
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
-      </div>
-    </div>
+    <FeedSidebar
+      userEmail={userEmail}
+      view={view}
+      activeListId={activeListId}
+      counts={counts}
+      lists={lists}
+      lastRun={lastRun}
+      onSelectNav={selectNav}
+      onCloseMobileNav={() => setMobileNavOpen(false)}
+      onOpenListsDialog={() => setListsDialogOpen(true)}
+      onOpenShortcuts={() => setShortcutsOpen(true)}
+    />
   );
 
   return (
@@ -919,114 +547,22 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
 
       {/* Main Editorial Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Bar */}
-        <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 backdrop-blur-xs">
-          <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-            <div className="flex min-w-0 items-center gap-2.5">
-              {/* Mobile Nav Drawer Trigger */}
-              <Dialog.Root open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-                <Dialog.Trigger asChild>
-                  <button
-                    type="button"
-                    aria-label="Otevřít navigaci"
-                    className="rounded-sm border border-[var(--border-subtle)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] lg:hidden"
-                  >
-                    <Menu className="h-4 w-4" strokeWidth={1.75} />
-                  </button>
-                </Dialog.Trigger>
-                <Dialog.Portal>
-                  <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45 lg:hidden" />
-                  <Dialog.Content className="fixed inset-y-0 left-0 z-50 w-72 border-r border-[var(--border-strong)] bg-[var(--bg-canvas)] lg:hidden">
-                    <Dialog.Title className="sr-only">Navigace</Dialog.Title>
-                    <div className="absolute right-3 top-4">
-                      <Dialog.Close asChild>
-                        <button
-                          type="button"
-                          aria-label="Zavřít navigaci"
-                          className="rounded-sm p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
-                        >
-                          <X className="h-4 w-4" strokeWidth={1.75} />
-                        </button>
-                      </Dialog.Close>
-                    </div>
-                    {sidebarContent}
-                  </Dialog.Content>
-                </Dialog.Portal>
-              </Dialog.Root>
-
-              {/* Search Input */}
-              <div className="relative flex-1 sm:w-72">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
-                  strokeWidth={1.75}
-                />
-                <input
-                  ref={searchInputRef}
-                  type="search"
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="Hledat v nadpisech a perexech…"
-                  title="Hledat (/ nebo Ctrl+K)"
-                  aria-label="Vyhledávat zprávy"
-                  className="w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 pl-8 pr-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
-                />
-                {searchInput ? (
-                  <button
-                    type="button"
-                    onClick={() => setSearchInput("")}
-                    aria-label="Vymazat hledání"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  >
-                    <X className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  </button>
-                ) : (
-                  <kbd className="font-meta pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded-[2px] border border-[var(--border-subtle)] px-1 py-0.5 text-[10px] text-[var(--text-muted)] sm:inline-block">
-                    /
-                  </kbd>
-                )}
-              </div>
-            </div>
-
-            {/* Right Controls: Clear Seen + Manual Async Refresh + Theme Toggle */}
-            <div className="flex shrink-0 items-center gap-2">
-              {view === "unread" && counts.seen > 0 && (
-                <button
-                  type="button"
-                  onClick={handleClearSeen}
-                  disabled={clearingSeen}
-                  title="Přesune všechny viděné události do přečtených"
-                  className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-60"
-                >
-                  <CheckCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  <span>Uklidit viděné ({counts.seen})</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={handleManualRefresh}
-                disabled={pipelineRunning}
-                title={
-                  pipelineProgressText ||
-                  "Okamžitě spustit stažení a AI zpracování zpráv na pozadí"
-                }
-                className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-70"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${pipelineRunning ? "animate-spin text-[var(--accent)]" : ""}`}
-                  strokeWidth={1.75}
-                />
-                <span className="hidden sm:inline">
-                  {pipelineRunning
-                    ? pipelineStage ?? "Aktualizuji…"
-                    : "Aktualizovat"}
-                </span>
-              </button>
-
-              <ThemeToggle />
-            </div>
-          </div>
-        </header>
+        <FeedHeader
+          view={view}
+          seenCount={counts.seen}
+          clearingSeen={clearingSeen}
+          pipelineRunning={pipelineRunning}
+          pipelineStage={pipelineStage}
+          pipelineProgressText={pipelineProgressText}
+          searchInput={searchInput}
+          searchInputRef={searchInputRef}
+          mobileNavOpen={mobileNavOpen}
+          sidebarContent={sidebarContent}
+          onMobileNavOpenChange={setMobileNavOpen}
+          onSearchChange={setSearchInput}
+          onClearSeen={handleClearSeen}
+          onManualRefresh={triggerManualRefresh}
+        />
 
         {/* Centered Editorial Column */}
         <main className="mx-auto w-full max-w-3xl flex-1 px-4 pb-20 pt-6 sm:px-6">
@@ -1056,7 +592,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
               <span>{pipelineBanner}</span>
               <button
                 type="button"
-                onClick={() => setPipelineBanner(null)}
+                onClick={dismissBanner}
                 aria-label="Zavřít oznámení"
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
@@ -1072,7 +608,8 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
             </h1>
             {view !== "junk" && !loading && (
               <span className="font-meta text-[var(--text-muted)]">
-                {stories.length}{" "}
+                {stories.length}
+                {hasMore ? "+" : ""}{" "}
                 {stories.length === 1
                   ? "událost"
                   : stories.length >= 2 && stories.length <= 4
@@ -1084,42 +621,10 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
 
           {/* Category Filters (hidden in Junk view) */}
           {view !== "junk" && (
-            <div
-              role="tablist"
-              aria-label="Filtry rubrik"
-              className="mb-4 flex flex-wrap items-center gap-x-1 gap-y-1.5 border-b border-[var(--border-subtle)] pb-3"
-            >
-              {ORDERED_CATEGORIES.map((cat) => {
-                const active = category === cat;
-                const isPraha = cat === "Praha 6 & Praha";
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setCategory(cat)}
-                    className={`font-meta inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1 transition-colors ${
-                      active
-                        ? isPraha
-                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                          : "bg-[var(--text-primary)] text-[var(--bg-canvas)]"
-                        : isPraha
-                          ? "text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {isPraha && (
-                      <span
-                        className="inline-block h-1.5 w-1.5 rounded-[1px] bg-[var(--accent)]"
-                        aria-hidden="true"
-                      />
-                    )}
-                    {cat}
-                  </button>
-                );
-              })}
-            </div>
+            <CategoryFilterBar
+              category={category}
+              onSelectCategory={setCategory}
+            />
           )}
 
           {/* View Body */}
@@ -1160,34 +665,54 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
                 {debouncedQuery
                   ? "Zkuste jiný výraz nebo přepněte rubriku na Vše."
                   : view === "unread"
-                    ? "Nové zprávy se stahují každou hodinu (6:00–23:00), nebo klikněte na Aktualizovat."
+                    ? "Nové zprávy se stahují 5× denně (6:45, 11:30, 15:30, 19:30, 22:30), nebo klikněte na Aktualizovat."
                     : "Ukládejte události tlačítkem Uložit přímo ve feedu."}
               </p>
             </div>
           ) : (
-            <div className="border-t border-[var(--border-subtle)]">
-              {stories.map((story, idx) => (
-                <StoryItem
-                  key={story.id}
-                  ref={(el) => {
-                    cardRefs.current[story.id] = el;
-                  }}
-                  story={story}
-                  lists={lists}
-                  isActive={activeIndex === idx}
-                  isDismissing={Boolean(dismissingIds[story.id])}
-                  savePopoverOpen={openSaveClusterId === story.id}
-                  onSavePopoverOpenChange={(open) =>
-                    setOpenSaveClusterId(open ? story.id : null)
-                  }
-                  onSelectCard={() => setActiveIndex(idx)}
-                  onChangeState={handleChangeState}
-                  onToggleList={handleToggleList}
-                  onCreateListAndAdd={handleCreateListAndAdd}
-                  onMarkJunkFeedback={handleMarkJunkFeedback}
-                />
-              ))}
-            </div>
+            <>
+              <div className="border-t border-[var(--border-subtle)]">
+                {stories.map((story, idx) => (
+                  <StoryItem
+                    key={story.id}
+                    ref={(el) => {
+                      cardRefs.current[story.id] = el;
+                    }}
+                    story={story}
+                    lists={lists}
+                    isActive={activeIndex === idx}
+                    isDismissing={Boolean(dismissingIds[story.id])}
+                    savePopoverOpen={openSaveClusterId === story.id}
+                    onSavePopoverOpenChange={(open) =>
+                      setOpenSaveClusterId(open ? story.id : null)
+                    }
+                    onSelectCard={() => setActiveIndex(idx)}
+                    onChangeState={handleChangeState}
+                    onToggleList={handleToggleList}
+                    onCreateListAndAdd={handleCreateListAndAdd}
+                    onMarkJunkFeedback={handleMarkJunkFeedback}
+                  />
+                ))}
+              </div>
+
+              {hasMore && (
+                <div className="mt-6 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={handleLoadMore}
+                    disabled={loadingMore}
+                    className="inline-flex items-center gap-2 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] px-5 py-2 text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-60"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    <span>
+                      {loadingMore
+                        ? "Načítám starší události…"
+                        : "Načíst starší události"}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </main>
       </div>

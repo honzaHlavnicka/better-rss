@@ -408,6 +408,24 @@ async function fetchRssSource(source: SourceConfig): Promise<RawFeedItem[]> {
   return items;
 }
 
+/**
+ * Parse Czech date strings like "11. 12. 2026" (including non-breaking spaces)
+ * into a local noon Date clamped to now for today's items.
+ */
+export function parseCzechCardDate(
+  rawText: string | null | undefined,
+  now: Date = new Date()
+): Date | null {
+  if (!rawText) return null;
+  const normalized = rawText.replace(/\u00a0/g, " ");
+  const dateMatch = normalized.match(/(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})/);
+  if (!dateMatch) return null;
+  const [, day, month, year] = dateMatch;
+  const candidate = new Date(Number(year), Number(month) - 1, Number(day), 12, 0, 0);
+  if (Number.isNaN(candidate.getTime())) return null;
+  return safePublishedDate(candidate, now);
+}
+
 async function fetchScrapeSource(source: SourceConfig): Promise<RawFeedItem[]> {
   if (!source.selectors) {
     throw new Error(`Scrape source "${source.id}" is missing selectors config`);
@@ -424,8 +442,11 @@ async function fetchScrapeSource(source: SourceConfig): Promise<RawFeedItem[]> {
   const items: RawFeedItem[] = [];
   const seenInPage = new Set<string>();
   const now = new Date();
+  const MAX_SCRAPE_ITEMS = 25;
 
   $(source.selectors.listItem).each((_idx, el) => {
+    if (items.length >= MAX_SCRAPE_ITEMS) return false;
+
     const node = $(el);
     const linkEl = node.find(source.selectors!.link).first();
     const rawHref = linkEl.attr("href") ?? node.attr("href");
@@ -453,27 +474,15 @@ async function fetchScrapeSource(source: SourceConfig): Promise<RawFeedItem[]> {
       node.find("img").first().attr("data-src");
     const imageUrl = extractValidHttpsImageUrl(rawImg, source.url);
 
-    // Try extracting Czech date DD. MM. YYYY or ISO datetime from card if present
+    // Extract ISO datetime attribute or Czech DD. MM. YYYY date (incl. NBSP)
     let parsedDate: Date | null = null;
     const timeAttr = node.find("time").first().attr("datetime");
     if (timeAttr) {
-      parsedDate = new Date(timeAttr);
+      parsedDate = safePublishedDate(timeAttr, now);
     } else {
-      const dateMatch = node
-        .find(".date, time")
-        .first()
-        .text()
-        .match(/(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})/);
-      if (dateMatch) {
-        const [, day, month, year] = dateMatch;
-        parsedDate = new Date(
-          Number(year),
-          Number(month) - 1,
-          Number(day),
-          now.getHours(),
-          now.getMinutes()
-        );
-      }
+      const dateText =
+        node.find(".date, time").first().text() || node.text();
+      parsedDate = parseCzechCardDate(dateText, now);
     }
 
     items.push({
@@ -491,7 +500,7 @@ async function fetchScrapeSource(source: SourceConfig): Promise<RawFeedItem[]> {
     });
   });
 
-  return items.slice(0, 25);
+  return items;
 }
 
 /**
