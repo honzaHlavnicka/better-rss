@@ -75,11 +75,17 @@ export interface PipelineRunDTO {
   completionTokens: number;
   embeddingTokens: number;
   estimatedCostUsd?: number;
+  primaryRequests?: number;
+  fallbackRequests?: number;
+  rateLimitWaits?: number;
   errorMessage?: string | null;
   detailsJson?: {
     sourceErrors?: Array<{ sourceId: string; error: string }>;
     apiCalls?: number;
     clustersSynthesized?: number;
+    b2SkippedCleanCs?: number;
+    grayZoneEvaluated?: number;
+    grayZoneMerged?: number;
   } | null;
 }
 
@@ -131,6 +137,10 @@ export interface SystemDashboardDTO {
       embed: number;
       total: number;
       estimatedCostUsd: number;
+      primaryRequests: number;
+      fallbackRequests: number;
+      rateLimitWaits: number;
+      freeSharePct: number;
       runsCount: number;
     };
     sourcesTotal: number;
@@ -144,17 +154,23 @@ export interface SystemDashboardDTO {
     triageProvider: string;
     rewriteModel: string;
     rewriteProvider: string;
+    fallbackModel: string;
+    fallbackProvider: string;
     embeddingModel: string;
     embeddingProvider: string;
+    geminiConfigured: boolean;
+    openaiConfigured: boolean;
+    retryPolicy: string;
     triageBatchSize: number;
     rewriteBatchSize: number;
-    rewriteConcurrency: number;
     scrapeConcurrency: number;
     maxArticlesPerRun: number;
     clusterThreshold: number;
+    grayZoneThreshold: number;
     clusterWindowDays: number;
     truncateNormalChars: number;
     truncateClickbaitChars: number;
+    skipB2CleanCsRule: string;
     urlFilterPatterns: string[];
   };
   feedback: TriageFeedbackDTO[];

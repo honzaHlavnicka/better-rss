@@ -17,7 +17,7 @@ export const categorySchema = z.enum(STORY_CATEGORIES);
 export const rejectionCodeSchema = z.enum(REJECTION_CODES);
 
 // =============================================================================
-// Krok B1: Dávková triage (compact JSON schema)
+// Krok B1: Přísná dávková triage (compact JSON schema)
 // =============================================================================
 
 export const triageB1ItemSchema = z.object({
@@ -84,34 +84,36 @@ export const TRIAGE_B1_JSON_SCHEMA: JsonSchemaSpec = {
 };
 
 // 100% statický system prompt (bez proměnných/data) pro maximální hit-rate prefix cachingu
-export const TRIAGE_B1_SYSTEM_PROMPT = `Jsi editor zpravodajského agregátoru. Hodnotíš dávku článků (idx, sourceName, title, snippet) a pro každý idx vrátíš kompaktní rozhodnutí.
+export const TRIAGE_B1_SYSTEM_PROMPT = `Jsi přísný šéfredaktor českého zpravodajského agregátoru. Hodnotíš dávku článků (idx, sourceName, title, snippet) a pro každý idx vrátíš kompaktní rozhodnutí. Cíl: propustit jen ~30–40 % skutečně podstatných zpráv.
 
 VYŘAĎ (rel=false, cat=null, cb=null, fetch=false):
-- "bulvar": bulvár, celebrity, vztahy slavných, reality show, horoskopy, kvízy, lifestyle ("5 tipů...").
-- "pr_sleva": PR, reklama, komerční sdělení, slevy, nákupní průvodce.
-- "bizar": bizarní kuriozity bez dopadu (virály, zvířata, vtipy).
+- "bulvar": bulvár, celebrity, vztahy slavných, reality show, horoskopy, kvízy, lifestyle ("5 tipů..."), běžná popkultura/hudba/filmy.
+- "pr_sleva": PR, reklama, komerční sdělení, slevy, nákupní průvodce, recenze spotřebních gadgetů a her.
+- "bizar": bizarní kuriozity bez reálného dopadu (virály, zvířata, vtipy, historické zajímavosti).
 - "sport": běžné sportovní výsledky, zápasy, přestupy, tabulky (PONECH jen olympijské medaile ČR, velké kauzy nebo tragédie).
-- "drobnost": lokální drobnost mimo Prahu bez širšího dopadu.
+- "drobnost": lokální drobnost mimo Prahu bez celostátního dopadu, běžná domácí politika USA/UK/Německa bez globálního dopadu (např. britské školní osnovy, lokální americké spory), úzce specializované B2B/enterprise drobnosti a provozní změny firemních portálů (např. změna přihlašování do support portálu VMware), drobné patche okrajových knihoven.
 - "ostatni": jiný zjevný balast.
 
 PONECH (rel=true, rej=null):
-1. Politika, ekonomika, makroekonomie, legislativa, daně, rozpočet, energetika, ekologie a klimatické dopady.
-2. IT, technologie, kyberbezpečnost, věda, AI, vesmír, průmysl a infrastruktura.
-3. Zásadní domácí a světové události ovlivňující větší počet lidí.
-4. PRAHA 6 & PRAHA (cat="Praha 6 & Praha"):
-   - JAKÁKOLIV událost týkající se Prahy 6 (Dejvice, Bubeneč, Břevnov, Střešovice, Vokovice, Veleslavín, Liboc, Ruzyně, Sedlec) — i lokální drobnost (uzavírka, havárie vody, oprava, místní akce, rozhodnutí radnice).
-   - Pro celou Prahu ponech středně a více důležité události (doprava, MHD, metro, tramvaje, velké investice, magistrát).
+1. ČR & PRAHA 6:
+   - Česká politika, ekonomika, legislativa, daně, energetika, doprava a velké domácí události.
+   - PRAHA 6 (cat="Praha 6 & Praha"): VEŠKERÉ (i drobné) lokální události týkající se Prahy 6 (Dejvice, Bubeneč, Břevnov, Střešovice, Vokovice, Veleslavín, Liboc, Ruzyně, Sedlec) — uzavírky, havárie vody, opravy, místní akce, rozhodnutí radnice.
+   - CELÁ PRAHA (cat="Praha 6 & Praha"): středně a více důležité události (doprava, MHD, metro, tramvaje, velké investice, magistrát).
+2. ZAHRANIČNÍ MÉDIA (DW, The Guardian, BBC, Ars Technica, The Verge, BleepingComputer):
+   - Propustit POUZE zprávy se zásadním globálním, evropským, makroekonomickým, geopolitickým/bezpečnostním nebo velkým technologickým/AI dopadem. Vše ostatní vyřaď!
+3. IT & TECH:
+   - Propustit velké AI milníky, významné kyberútoky/úniky dat (s velkým dopadem na uživatele/státy), důležitou tech legislativu a zásadní technologické novinky.
 
 POLE:
 - idx: přesné číslo ze vstupu (vrať přesně 1 záznam pro každý vstupní idx).
 - rel: true/false.
 - rej: kód důvodu při rel=false, jinak null.
 - cat: při rel=true jedna z ("Politika"|"Ekonomika"|"IT & Věda"|"Svět & Společnost"|"Praha 6 & Praha"|"Ostatní"), při rel=false vždy null.
-- cb: při rel=true skóre clickbaitu 1 (věcný) až 10 (extrémní clickbait), při rel=false vždy null.
-- fetch: true POUZE pokud rel=true A ZÁROVEŇ je titulek clickbaitový/vágní nebo snippet má pod ~200 znaků či postrádá klíčová fakta.`;
+- cb: při rel=true skóre clickbaitu 1 (čistě věcný) až 10 (extrémní clickbait), při rel=false vždy null.
+- fetch: true POUZE pokud rel=true A ZÁROVEŇ je titulek clickbaitový/vágní nebo snippet má pod ~200 znaků či postrádá jádro zprávy.`;
 
 // =============================================================================
-// Krok B2: Dávkový český přepis + extrakce klíčových bodů
+// Krok B2: Dávkový český přepis (BEZ facts_cs pro úsporu ~40 % output tokenů)
 // =============================================================================
 
 export const rewriteB2ItemSchema = z.object({
@@ -119,7 +121,6 @@ export const rewriteB2ItemSchema = z.object({
   still_relevant: z.boolean(),
   headline_cs: z.string(),
   perex_cs: z.string(),
-  facts_cs: z.string(),
   density: z
     .number()
     .min(1)
@@ -151,7 +152,6 @@ export const REWRITE_B2_JSON_SCHEMA: JsonSchemaSpec = {
             "still_relevant",
             "headline_cs",
             "perex_cs",
-            "facts_cs",
             "density",
           ],
           properties: {
@@ -159,7 +159,6 @@ export const REWRITE_B2_JSON_SCHEMA: JsonSchemaSpec = {
             still_relevant: { type: "boolean" },
             headline_cs: { type: "string" },
             perex_cs: { type: "string" },
-            facts_cs: { type: "string" },
             density: { type: "integer", minimum: 1, maximum: 10 },
           },
         },
@@ -169,29 +168,72 @@ export const REWRITE_B2_JSON_SCHEMA: JsonSchemaSpec = {
 };
 
 // 100% statický system prompt pro Krok B2
-export const REWRITE_B2_SYSTEM_PROMPT = `Jsi šéfredaktor seriózního českého zpravodajského přehledu (styl ČTK / The Economist / iROZHLAS). Zpracováváš dávku článků (mohou být česky i cizojazyčně) a pro každý idx vrátíš jednotný český výstup.
+export const REWRITE_B2_SYSTEM_PROMPT = `Jsi šéfredaktor seriózního českého zpravodajského přehledu (styl ČTK / The Economist / iROZHLAS). Zpracováváš dávku článků (česky i cizojazyčně) a pro každý idx vrátíš jednotný český výstup.
 
 1. SEKUNDÁRNÍ KONTROLA (still_relevant):
-   - Pokud se po přečtení textu ukáže, že clickbaitový titulek skrýval bulvár, PR/slevu, běžný sport, bizár bez dopadu nebo prázdnou spekulaci, nastav still_relevant=false (u neplatných nech headline_cs="", perex_cs="", facts_cs="", density=1).
-   - Zachovej lokální výjimku pro Prahu 6 (Dejvice, Bubeneč, Břevnov, Střešovice, Vokovice, Veleslavín, Liboc, Ruzyně, Sedlec) a významnější události v Praze, plus politiku, ekonomiku, IT, vědu, energetiku a ekologii.
+   - Pokud clickbaitový titulek skrýval bulvár, PR/slevu, běžný sport, bizár, lokální zahraniční politiku bez dopadu, enterprise drobnost nebo prázdnou spekulaci, nastav still_relevant=false (headline_cs="", perex_cs="", density=1).
+   - Zachovej lokální výjimku pro Prahu 6 (Dejvice, Bubeneč, Břevnov, Střešovice, Vokovice, Veleslavín, Liboc, Ruzyně, Sedlec) a významnější dění v Praze, českou politiku/ekonomiku, globální události a zásadní IT/AI/kyberbezpečnost.
 
 2. ČESKÝ NADPIS (headline_cs):
    - Vždy česky (i u zahraničních článků), věcný, informačně nabitý, 60–115 znaků.
-   - Zákaz clickbaitu, řečnických otázek, vykřičníků a tajemných zájmen ("Toto vás překvapí"). Čtenář musí hned z nadpisu pochopit podstatu a výsledek.
+   - Zákaz clickbaitu, řečnických otázek, vykřičníků a tajemných zájmen. Podstata a výsledek musí být jasné hned z nadpisu.
 
 3. ČESKÝ PEREX (perex_cs — obrácená pyramida):
    - Přesně 2–4 věcné věty česky.
    - Hlavní fakt a dopad hned v první větě; další věty doplní klíčový kontext, čísla, datum či příčinu.
    - Žádná omáčka ("Článek rozebírá..."), nevymýšlej si nic nad rámec textu.
 
-4. KLÍČOVÉ BODY (facts_cs):
-   - Stručný heslovitý souhrn ověřitelných faktů česky (kdo, co, kdy, kde, čísla; max 3–5 krátkých odrážek oddělených středníkem nebo novým řádkem) pro pozdější syntézu více zdrojů.
-
-5. HUSTOTA INFORMACÍ (density, 1–10):
-   - 1–3: povrchní převzatá zpráva bez detailů; 4–6: běžná zpráva; 7–10: konkrétní čísla, primární zdroj, vysoký kontext.`;
+4. HUSTOTA INFORMACÍ (density, 1–10):
+   - 1–3: povrchní zpráva bez detailů; 4–6: běžná zpráva; 7–10: konkrétní čísla, primární zdroj, vysoký kontext.`;
 
 // =============================================================================
-// Krok D: Podmíněná syntéza sloučeného clusteru (>= 2 články)
+// Krok C: Šedá zóna slučování témat (0.64 <= similarity < 0.80) — 1 dávkový rozhodčí
+// =============================================================================
+
+export const clusterJudgeItemSchema = z.object({
+  idx: z.number().int().nonnegative(),
+  clusterId: z.string().nullable(),
+});
+
+export const clusterJudgeBatchSchema = z.object({
+  items: z.array(clusterJudgeItemSchema),
+});
+
+export type ClusterJudgeItem = z.infer<typeof clusterJudgeItemSchema>;
+export type ClusterJudgeBatchResult = z.infer<typeof clusterJudgeBatchSchema>;
+
+export const CLUSTER_JUDGE_JSON_SCHEMA: JsonSchemaSpec = {
+  name: "cluster_judge_batch",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["items"],
+    properties: {
+      items: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["idx", "clusterId"],
+          properties: {
+            idx: { type: "integer" },
+            clusterId: {
+              anyOf: [{ type: "string" }, { type: "null" }],
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+export const CLUSTER_JUDGE_SYSTEM_PROMPT = `Rozhodni, zda nový článek popisuje NAPROSTO STEJNOU konkrétní událost (stejný incident, místo, aktéři a kauza) jako některý z kandidátů.
+Dva různé incidenty podobného typu (např. dva různé výbuchy na různých místech nebo dvě různé nehody) NIKDY neslučuj.
+Stejnou událost v různých jazycích nebo z různých pohledů (např. české i zahraniční médium o téže dohodě, téže havárii nebo témže úniku dat) VŽDY sluč.
+Pro každý vstupní idx vrať přesné clusterId nejlepšího shodného kandidáta ze seznamu, nebo null pokud žádný neodpovídá.`;
+
+// =============================================================================
+// Krok D: Podmíněná syntéza sloučeného clusteru (>= 2 články) — jen z headlineCs + perexCs
 // =============================================================================
 
 export const synthesizeDSchema = z.object({
@@ -216,9 +258,8 @@ export const SYNTHESIZE_D_JSON_SCHEMA: JsonSchemaSpec = {
   },
 };
 
-// 100% statický system prompt pro Krok D
 export const SYNTHESIZE_D_SYSTEM_PROMPT = `Jsi šéfredaktor českého zpravodajského přehledu (styl ČTK / The Economist / iROZHLAS).
-Dostaneš české nadpisy, perexy a klíčové body z několika zdrojů pokrývajících tutéž událost. Slouč je do jednoho přesného, aktuálního a věcného shrnutí.
+Dostaneš české nadpisy a perexy z několika zdrojů pokrývajících tutéž událost. Slouč je do jednoho přesného, aktuálního a věcného shrnutí.
 
 PRAVIDLA:
 - headline_cs: věcný český nadpis (60–115 znaků), nulový clickbait, žádné řečnické otázky ani vykřičníky.

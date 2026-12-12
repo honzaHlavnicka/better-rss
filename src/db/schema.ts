@@ -217,10 +217,33 @@ export const sourceHealth = pgTable("source_health", {
   totalErrors: integer("total_errors").notNull().default(0),
 });
 
+export interface ProviderBreakdown {
+  gemini: {
+    calls: number;
+    promptTokens: number;
+    cachedTokens: number;
+    completionTokens: number;
+    reasoningTokens: number;
+    costUsd: number;
+  };
+  openai: {
+    calls: number;
+    promptTokens: number;
+    cachedTokens: number;
+    completionTokens: number;
+    reasoningTokens: number;
+    embedTokens: number;
+    costUsd: number;
+  };
+}
+
 export interface PipelineRunDetails {
   sourceErrors: Array<{ sourceId: string; error: string }>;
   apiCalls?: number;
   clustersSynthesized?: number;
+  b2SkippedCleanCs?: number;
+  grayZoneEvaluated?: number;
+  grayZoneMerged?: number;
 }
 
 export const pipelineRuns = pgTable(
@@ -252,6 +275,12 @@ export const pipelineRuns = pgTable(
     completionTokens: integer("completion_tokens").notNull().default(0),
     embeddingTokens: integer("embedding_tokens").notNull().default(0),
     estimatedCostUsd: real("estimated_cost_usd").notNull().default(0),
+    primaryRequests: integer("primary_requests").notNull().default(0),
+    fallbackRequests: integer("fallback_requests").notNull().default(0),
+    rateLimitWaits: integer("rate_limit_waits").notNull().default(0),
+    providerBreakdownJson: jsonb(
+      "provider_breakdown_json"
+    ).$type<ProviderBreakdown | null>(),
     errorMessage: text("error_message"),
     errorSummary: text("error_summary"),
     detailsJson: jsonb("details_json").$type<PipelineRunDetails | null>(),

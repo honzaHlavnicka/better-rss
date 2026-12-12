@@ -171,8 +171,13 @@ export function SystemDashboard({ userEmail }: SystemDashboardProps) {
                       ${data.summary.tokens30d.estimatedCostUsd.toFixed(3)}
                     </p>
                     <p className="font-meta mt-1 text-[10px] text-[var(--text-muted)]">
+                      {data.summary.tokens30d.freeSharePct}% zdarma (
+                      {data.summary.tokens30d.primaryRequests} Gem /{" "}
+                      {data.summary.tokens30d.fallbackRequests} OAI)
+                    </p>
+                    <p className="font-meta mt-0.5 text-[10px] text-[var(--text-muted)]">
                       {data.summary.tokens30d.total.toLocaleString("cs-CZ")}{" "}
-                      tokenů ({data.summary.tokens30d.runsCount} běhů)
+                      tokenů · {data.summary.tokens30d.rateLimitWaits}× 429
                     </p>
                   </div>
 
@@ -353,6 +358,9 @@ export function SystemDashboard({ userEmail }: SystemDashboardProps) {
                           Clustery
                         </th>
                         <th className="px-3 py-2.5 text-right font-normal">
+                          Gem / OAI (429)
+                        </th>
+                        <th className="px-3 py-2.5 text-right font-normal">
                           Tokeny (P/C/Out/Emb)
                         </th>
                         <th className="px-3 py-2.5 text-right font-normal">
@@ -364,7 +372,7 @@ export function SystemDashboard({ userEmail }: SystemDashboardProps) {
                       {data.runs.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={9}
+                            colSpan={10}
                             className="px-4 py-8 text-center text-[var(--text-muted)]"
                           >
                             Zatím neproběhl žádný běh pipeline.
@@ -376,6 +384,9 @@ export function SystemDashboard({ userEmail }: SystemDashboardProps) {
                           const hasDetails =
                             errs.length > 0 || Boolean(run.errorMessage);
                           const expanded = expandedRunId === run.id;
+                          const fallbackCount = run.fallbackRequests ?? 0;
+                          const primaryCount = run.primaryRequests ?? 0;
+                          const waits = run.rateLimitWaits ?? 0;
 
                           return (
                             <Fragment key={run.id}>
@@ -445,6 +456,28 @@ export function SystemDashboard({ userEmail }: SystemDashboardProps) {
                                   +{run.clustersCreated ?? 0}/~
                                   {run.clustersUpdated ?? 0}
                                 </td>
+                                <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-[11px]">
+                                  <span className="text-[var(--text-secondary)]">
+                                    {primaryCount} Gem
+                                  </span>
+                                  <span className="mx-1 text-[var(--text-muted)]">
+                                    /
+                                  </span>
+                                  <span
+                                    className={
+                                      fallbackCount > 0
+                                        ? "font-medium text-[var(--accent)]"
+                                        : "text-[var(--text-muted)]"
+                                    }
+                                  >
+                                    {fallbackCount} OAI
+                                  </span>
+                                  {waits > 0 && (
+                                    <span className="ml-1.5 text-[10px] text-amber-700 dark:text-amber-400">
+                                      ({waits}× 429)
+                                    </span>
+                                  )}
+                                </td>
                                 <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-[11px] text-[var(--text-secondary)]">
                                   {run.promptTokens}/{run.cachedTokens ?? 0}/
                                   {run.completionTokens}/{run.embeddingTokens}
@@ -458,7 +491,7 @@ export function SystemDashboard({ userEmail }: SystemDashboardProps) {
                                   key={`${run.id}-details`}
                                   className="bg-[var(--bg-canvas)]"
                                 >
-                                  <td colSpan={9} className="px-6 py-3">
+                                  <td colSpan={10} className="px-6 py-3">
                                     {run.errorMessage && (
                                       <p className="mb-2 text-xs text-[var(--accent)]">
                                         Chyba běhu: {run.errorMessage}
@@ -501,23 +534,49 @@ export function SystemDashboard({ userEmail }: SystemDashboardProps) {
                   <dl className="divide-y divide-[var(--border-subtle)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
                     <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                       <dt className="font-meta text-[var(--text-muted)]">
-                        Triage &amp; B2 přepis
+                        Primární LLM (Free Tier)
                       </dt>
-                      <dd className="font-mono text-[var(--text-primary)]">
-                        {data.config.triageModel}{" "}
-                        <span className="text-[var(--text-muted)]">
-                          ({data.config.triageProvider})
+                      <dd className="text-right font-mono text-[var(--text-primary)]">
+                        <div>
+                          {data.config.triageModel}{" "}
+                          <span className="text-[var(--text-muted)]">
+                            ({data.config.triageProvider})
+                          </span>
+                        </div>
+                        <span
+                          className={`font-meta text-[10px] ${
+                            data.config.geminiConfigured
+                              ? "text-emerald-700 dark:text-emerald-400"
+                              : "text-[var(--accent)]"
+                          }`}
+                        >
+                          {data.config.geminiConfigured
+                            ? "Konfigurováno"
+                            : "Chybí klíč"}
                         </span>
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                       <dt className="font-meta text-[var(--text-muted)]">
-                        Syntéza D
+                        Záložní fallback LLM
                       </dt>
-                      <dd className="font-mono text-[var(--text-primary)]">
-                        {data.config.rewriteModel}{" "}
-                        <span className="text-[var(--text-muted)]">
-                          ({data.config.rewriteProvider})
+                      <dd className="text-right font-mono text-[var(--text-primary)]">
+                        <div>
+                          {data.config.fallbackModel}{" "}
+                          <span className="text-[var(--text-muted)]">
+                            ({data.config.fallbackProvider})
+                          </span>
+                        </div>
+                        <span
+                          className={`font-meta text-[10px] ${
+                            data.config.openaiConfigured
+                              ? "text-emerald-700 dark:text-emerald-400"
+                              : "text-[var(--accent)]"
+                          }`}
+                        >
+                          {data.config.openaiConfigured
+                            ? "Konfigurováno"
+                            : "Chybí klíč"}
                         </span>
                       </dd>
                     </div>
@@ -532,22 +591,31 @@ export function SystemDashboard({ userEmail }: SystemDashboardProps) {
                         </span>
                       </dd>
                     </div>
+                    <div className="px-3.5 py-2.5">
+                      <dt className="font-meta mb-1 text-[var(--text-muted)]">
+                        Pravidla 429 retry &amp; fallback
+                      </dt>
+                      <dd className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                        {data.config.retryPolicy}
+                      </dd>
+                    </div>
                     <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                       <dt className="font-meta text-[var(--text-muted)]">
                         Velikost dávek (B1 / B2)
                       </dt>
                       <dd className="font-mono">
                         {data.config.triageBatchSize} /{" "}
-                        {data.config.rewriteBatchSize} (konkurence{" "}
-                        {data.config.rewriteConcurrency})
+                        {data.config.rewriteBatchSize}
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                       <dt className="font-meta text-[var(--text-muted)]">
-                        Slučování (práh / okno)
+                        Hybridní slučování
                       </dt>
-                      <dd className="font-mono">
-                        {data.config.clusterThreshold} /{" "}
+                      <dd className="text-right font-mono">
+                        Auto ≥ {data.config.clusterThreshold} / Šedá zóna{" "}
+                        {data.config.grayZoneThreshold}–
+                        {data.config.clusterThreshold} LLM /{" "}
                         {data.config.clusterWindowDays} dní
                       </dd>
                     </div>
@@ -566,6 +634,14 @@ export function SystemDashboard({ userEmail }: SystemDashboardProps) {
                       </dt>
                       <dd className="font-mono">
                         {data.config.maxArticlesPerRun}
+                      </dd>
+                    </div>
+                    <div className="px-3.5 py-2.5">
+                      <dt className="font-meta mb-1 text-[var(--text-muted)]">
+                        Přeskočení Kroku B2
+                      </dt>
+                      <dd className="text-[11px] text-[var(--text-secondary)]">
+                        {data.config.skipB2CleanCsRule}
                       </dd>
                     </div>
                     <div className="px-3.5 py-2.5">

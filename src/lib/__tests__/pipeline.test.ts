@@ -10,10 +10,14 @@ import {
 } from "@/lib/sources";
 import {
   blendAndNormalizeEmbeddings,
+  canSkipB2ForCleanCzech,
   computeArticleRankScore,
+  cosineSimilarity,
+  extractFirstSentence,
   selectBestArticleId,
 } from "@/lib/pipeline/scoring";
 import {
+  clusterJudgeBatchSchema,
   rewriteB2BatchSchema,
   synthesizeDSchema,
   triageB1BatchSchema,
@@ -216,7 +220,52 @@ describe("AI batch & synthesis JSON schemas", () => {
     expect(parsed.items[1].rej).toBe("sport");
   });
 
-  it("parses Step B2 batch CZ rewrite and Step D synthesis payloads", () => {
+  it("extracts first Czech sentence and evaluates clean CZ B2 skip rules", () => {
+    expect(
+      extractFirstSentence(
+        "Městská část Praha 6 od 15. prosince uzavře ulici Jugoslávských partyzánů kvůli opravě vodovodu. Omezení potrvá pět dní."
+      )
+    ).toBe(
+      "Městská část Praha 6 od 15. prosince uzavře ulici Jugoslávských partyzánů kvůli opravě vodovodu."
+    );
+
+    expect(cosineSimilarity([1, 0], [1, 0])).toBeCloseTo(1, 5);
+    expect(cosineSimilarity([1, 0], [0, 1])).toBeCloseTo(0, 5);
+
+    expect(
+      canSkipB2ForCleanCzech({
+        language: "cs",
+        clickbaitScore: 2,
+        needsFetch: false,
+        rssSnippet:
+          "Česká národní banka ponechala základní úrokovou sazbu beze změny na 3,5 procenta kvůli přetrvávající inflaci ve službách.",
+      })
+    ).toBe(true);
+
+    // Truncated snippet ending with ellipsis must NOT skip B2
+    expect(
+      canSkipB2ForCleanCzech({
+        language: "cs",
+        clickbaitScore: 2,
+        needsFetch: false,
+        rssSnippet:
+          "Česká národní banka ponechala základní úrokovou sazbu beze změny na 3,5 procenta kvůli přetrvávající inflaci ve služb...",
+      })
+    ).toBe(false);
+
+    // Foreign language must NOT skip B2
+    expect(
+      canSkipB2ForCleanCzech({
+        language: "en",
+        clickbaitScore: 1,
+        needsFetch: false,
+        rssSnippet:
+          "The European Commission published final implementation rules for the Cyber Resilience Act affecting commercial software vendors.",
+      })
+    ).toBe(false);
+  });
+
+  it("parses Step B2 batch CZ rewrite (without facts_cs), gray-zone judge, and Step D synthesis payloads", () => {
     const b2 = rewriteB2BatchSchema.parse({
       items: [
         {
@@ -226,13 +275,20 @@ describe("AI batch & synthesis JSON schemas", () => {
             "Praha 6 od pondělí omezí provoz v ulici Jugoslávských partyzánů",
           perex_cs:
             "Městská část Praha 6 od pondělí částečně uzavře část ulice Jugoslávských partyzánů v Dejvicích kvůli opravě vodovodu. Omezení potrvá pět dní a autobusy pojedou po objížďce.",
-          facts_cs:
-            "Praha 6 / Dejvice; uzavírka Jugoslávských partyzánů od pondělí; trvání 5 dní; důvod: oprava vodovodu",
           density: 8,
         },
       ],
     });
     expect(b2.items[0].density).toBe(8);
+
+    const judge = clusterJudgeBatchSchema.parse({
+      items: [
+        { idx: 0, clusterId: "cluster-123" },
+        { idx: 1, clusterId: null },
+      ],
+    });
+    expect(judge.items[0].clusterId).toBe("cluster-123");
+    expect(judge.items[1].clusterId).toBeNull();
 
     const d = synthesizeDSchema.parse({
       headline_cs:

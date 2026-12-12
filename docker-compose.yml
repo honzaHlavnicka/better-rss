@@ -52,8 +52,11 @@ services:
         apk add --no-cache curl tzdata >/dev/null && \
         cp /usr/share/zoneinfo/Europe/Prague /etc/localtime && \
         echo "Europe/Prague" > /etc/timezone && \
-        echo '0 6-23 * * * curl -fsS -X POST -H "Authorization: Bearer '"$$CRON_SECRET"'" http://app:3000/api/cron/fetch-news >> /proc/1/fd/1 2>&1' > /etc/crontabs/root && \
-        echo "[cron] Scheduler started (hourly 06:00-23:00 Europe/Prague)" && \
+        printf '%s\n' \
+          '45 6 * * * curl -fsS -X POST -H "Authorization: Bearer '"$$CRON_SECRET"'" http://app:3000/api/cron/fetch-news >> /proc/1/fd/1 2>&1' \
+          '30 11,15,19,22 * * * curl -fsS -X POST -H "Authorization: Bearer '"$$CRON_SECRET"'" http://app:3000/api/cron/fetch-news >> /proc/1/fd/1 2>&1' \
+          > /etc/crontabs/root && \
+        echo "[cron] Scheduler started (5x daily: 06:45, 11:30, 15:30, 19:30, 22:30 Europe/Prague)" && \
         exec crond -f -l 2
     networks:
       - internal

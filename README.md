@@ -40,7 +40,7 @@ docker compose up -d --build
 Co se automaticky spustí:
 - **`db` (`pgvector/pgvector:pg16`):** PostgreSQL 16 s povoleným rozšířením `pgvector` a persistentním volume `pgdata`.
 - **`app`:** Při startu automaticky provede SQL migrace (`drizzle/`) a idempotentně vytvoří prvního uživatele ze `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`.
-- **`cron`:** Každou hodinu od `06:00` do `23:00` (`Europe/Prague`) volá `POST http://app:3000/api/cron/fetch-news` s hlavičkou `Authorization: Bearer $CRON_SECRET`.
+- **`cron`:** Běží **5× denně** v časech **`06:45, 11:30, 15:30, 19:30, 22:30` (`Europe/Prague`)** a volá `POST http://app:3000/api/cron/fetch-news` s hlavičkou `Authorization: Bearer $CRON_SECRET`.
 
 ### 3. Úprava zdrojů bez rebuildu
 Soubor `config/sources.json` je do kontejneru připojen jako read-only volume. Stačí jej upravit na hostitelském VPS a při dalším běhu pipeline (nebo kliknutí na **Aktualizovat** v hlavičce) se nové zdroje ihned načtou.

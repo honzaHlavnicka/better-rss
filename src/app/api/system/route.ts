@@ -8,11 +8,18 @@ import {
   triageFeedback,
 } from "@/db/schema";
 import { requireSessionUser } from "@/lib/auth";
-import { getModelConfig, getProviderForModel } from "@/lib/ai/client";
+import {
+  RETRY_POLICY_SUMMARY,
+  getModelConfig,
+  getProviderForModel,
+  hasGeminiApiKey,
+  hasOpenAiApiKey,
+} from "@/lib/ai/client";
 import { JUNK_URL_PATTERNS, loadSourcesConfig } from "@/lib/sources";
 import {
   PIPELINE_CONSTANTS,
-  getClusterThreshold,
+  getAutoMergeThreshold,
+  getGrayZoneThreshold,
   getMaxArticlesPerRun,
 } from "@/lib/pipeline";
 
@@ -68,6 +75,9 @@ export async function GET() {
           completionTokens: sql<number>`COALESCE(SUM(${pipelineRuns.completionTokens}), 0)::int`,
           embeddingTokens: sql<number>`COALESCE(SUM(${pipelineRuns.embeddingTokens}), 0)::int`,
           estimatedCostUsd: sql<number>`COALESCE(SUM(${pipelineRuns.estimatedCostUsd}), 0)::float8`,
+          primaryRequests: sql<number>`COALESCE(SUM(${pipelineRuns.primaryRequests}), 0)::int`,
+          fallbackRequests: sql<number>`COALESCE(SUM(${pipelineRuns.fallbackRequests}), 0)::int`,
+          rateLimitWaits: sql<number>`COALESCE(SUM(${pipelineRuns.rateLimitWaits}), 0)::int`,
           runsCount: sql<number>`count(*)::int`,
         })
         .from(pipelineRuns)
@@ -154,8 +164,18 @@ export async function GET() {
       completionTokens: 0,
       embeddingTokens: 0,
       estimatedCostUsd: 0,
+      primaryRequests: 0,
+      fallbackRequests: 0,
+      rateLimitWaits: 0,
       runsCount: 0,
     };
+
+    const totalLlmReqs30d =
+      tokenStats.primaryRequests + tokenStats.fallbackRequests;
+    const freeSharePct =
+      totalLlmReqs30d > 0
+        ? Math.round((tokenStats.primaryRequests / totalLlmReqs30d) * 100)
+        : 100;
 
     return NextResponse.json({
       summary: {
@@ -175,6 +195,10 @@ export async function GET() {
             tokenStats.completionTokens +
             tokenStats.embeddingTokens,
           estimatedCostUsd: Number(tokenStats.estimatedCostUsd ?? 0),
+          primaryRequests: tokenStats.primaryRequests,
+          fallbackRequests: tokenStats.fallbackRequests,
+          rateLimitWaits: tokenStats.rateLimitWaits,
+          freeSharePct,
           runsCount: tokenStats.runsCount,
         },
         sourcesTotal: sources.length,
@@ -205,6 +229,10 @@ export async function GET() {
         completionTokens: r.completionTokens,
         embeddingTokens: r.embeddingTokens,
         estimatedCostUsd: r.estimatedCostUsd,
+        primaryRequests: r.primaryRequests,
+        fallbackRequests: r.fallbackRequests,
+        rateLimitWaits: r.rateLimitWaits,
+        providerBreakdownJson: r.providerBreakdownJson,
         errorMessage: r.errorMessage,
         detailsJson: r.detailsJson,
       })),
@@ -213,17 +241,24 @@ export async function GET() {
         triageProvider: getProviderForModel(models.triageModel),
         rewriteModel: models.rewriteModel,
         rewriteProvider: getProviderForModel(models.rewriteModel),
+        fallbackModel: models.fallbackModel,
+        fallbackProvider: getProviderForModel(models.fallbackModel),
         embeddingModel: models.embeddingModel,
         embeddingProvider: getProviderForModel(models.embeddingModel),
+        geminiConfigured: hasGeminiApiKey(),
+        openaiConfigured: hasOpenAiApiKey(),
+        retryPolicy: RETRY_POLICY_SUMMARY,
         triageBatchSize: PIPELINE_CONSTANTS.TRIAGE_CHUNK_SIZE,
         rewriteBatchSize: PIPELINE_CONSTANTS.REWRITE_CHUNK_SIZE,
-        rewriteConcurrency: PIPELINE_CONSTANTS.REWRITE_CONCURRENCY,
         scrapeConcurrency: PIPELINE_CONSTANTS.SCRAPE_CONCURRENCY,
         maxArticlesPerRun: getMaxArticlesPerRun(),
-        clusterThreshold: getClusterThreshold(),
+        clusterThreshold: getAutoMergeThreshold(),
+        grayZoneThreshold: getGrayZoneThreshold(),
         clusterWindowDays: PIPELINE_CONSTANTS.CLUSTER_WINDOW_DAYS,
         truncateNormalChars: PIPELINE_CONSTANTS.TRUNCATE_NORMAL_CHARS,
         truncateClickbaitChars: PIPELINE_CONSTANTS.TRUNCATE_CLICKBAIT_CHARS,
+        skipB2CleanCsRule:
+          "CZ zdroje s cb <= 3, fetch = false a úplným snippetem >= 100 zn.",
         urlFilterPatterns: JUNK_URL_PATTERNS.map((r) => r.source),
       },
       feedback: feedbackRows,

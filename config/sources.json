@@ -87,10 +87,18 @@
     }
   },
   {
+    "id": "mesec-cz",
+    "name": "Měšec.cz",
+    "type": "rss",
+    "url": "https://www.mesec.cz/rss/clanky/",
+    "language": "cs",
+    "priority": 8
+  },
+  {
     "id": "idnes-praha",
     "name": "iDNES Praha",
     "type": "rss",
-    "url": "https://servis.idnes.cz/rss.aspx?c=praha",
+    "url": "https://servis.idnes.cz/rss.aspx?c=prahah",
     "language": "cs",
     "priority": 8
   },

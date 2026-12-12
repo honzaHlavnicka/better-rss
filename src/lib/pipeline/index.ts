@@ -17,19 +17,22 @@ import {
 } from "@/lib/sources";
 import {
   TokenUsageTracker,
-  estimateRunCostUsd,
   generateEmbedding,
   generateEmbeddingsBatch,
   generateStructuredJson,
   getModelConfig,
+  getProviderKind,
 } from "@/lib/ai/client";
 import {
+  CLUSTER_JUDGE_JSON_SCHEMA,
+  CLUSTER_JUDGE_SYSTEM_PROMPT,
   REWRITE_B2_JSON_SCHEMA,
   REWRITE_B2_SYSTEM_PROMPT,
   SYNTHESIZE_D_JSON_SCHEMA,
   SYNTHESIZE_D_SYSTEM_PROMPT,
   TRIAGE_B1_JSON_SCHEMA,
   TRIAGE_B1_SYSTEM_PROMPT,
+  clusterJudgeBatchSchema,
   rewriteB2BatchSchema,
   synthesizeDSchema,
   triageB1BatchSchema,
@@ -38,6 +41,9 @@ import {
 } from "@/lib/ai/prompts";
 import {
   blendAndNormalizeEmbeddings,
+  canSkipB2ForCleanCzech,
+  cosineSimilarity,
+  extractFirstSentence,
   selectBestArticleId,
 } from "./scoring";
 
@@ -50,11 +56,14 @@ export interface PipelineRunSummary {
   fetchedCount: number;
   newArticlesCount: number;
   urlFilteredCount: number;
+  b2SkippedCleanCs: number;
   publishedCount: number;
   junkCount: number;
   clustersCreated: number;
   clustersUpdated: number;
   clustersSynthesized: number;
+  grayZoneEvaluated: number;
+  grayZoneMerged: number;
   estimatedCostUsd: number;
   tokenUsage: ReturnType<TokenUsageTracker["getTotals"]>;
 }
@@ -67,23 +76,35 @@ declare global {
 }
 
 export const PIPELINE_CONSTANTS = {
-  DEFAULT_CLUSTER_THRESHOLD: 0.84,
+  AUTO_MERGE_THRESHOLD: 0.8,
+  GRAY_ZONE_THRESHOLD: 0.64,
   HIGH_SIMILARITY_SKIP_SYNTHESIS: 0.92,
   CLUSTER_WINDOW_DAYS: 14,
+  DEFAULT_MAX_NEW_ARTICLES: 160,
   TRIAGE_CHUNK_SIZE: 25,
   REWRITE_CHUNK_SIZE: 9,
-  REWRITE_CONCURRENCY: 3,
+  JUDGE_CHUNK_SIZE: 25,
+  REWRITE_CONCURRENCY_OPENAI: 3,
+  REWRITE_CONCURRENCY_GEMINI: 1,
   SCRAPE_CONCURRENCY: 5,
   TRUNCATE_NORMAL_CHARS: 2000,
   TRUNCATE_CLICKBAIT_CHARS: 3500,
 } as const;
 
-export function getClusterThreshold(): number {
+export function getAutoMergeThreshold(): number {
   const parsed = Number(process.env.PIPELINE_CLUSTER_THRESHOLD);
-  if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 0.99) {
+  if (Number.isFinite(parsed) && parsed >= 0.7 && parsed <= 0.98) {
     return parsed;
   }
-  return PIPELINE_CONSTANTS.DEFAULT_CLUSTER_THRESHOLD;
+  return PIPELINE_CONSTANTS.AUTO_MERGE_THRESHOLD;
+}
+
+export function getGrayZoneThreshold(): number {
+  const parsed = Number(process.env.PIPELINE_GRAY_ZONE_THRESHOLD);
+  if (Number.isFinite(parsed) && parsed >= 0.5 && parsed < getAutoMergeThreshold()) {
+    return parsed;
+  }
+  return PIPELINE_CONSTANTS.GRAY_ZONE_THRESHOLD;
 }
 
 export function getMaxArticlesPerRun(): number {
@@ -91,7 +112,7 @@ export function getMaxArticlesPerRun(): number {
   if (Number.isFinite(parsed) && parsed > 0) {
     return Math.floor(parsed);
   }
-  return 80;
+  return PIPELINE_CONSTANTS.DEFAULT_MAX_NEW_ARTICLES;
 }
 
 function chunkArray<T>(items: T[], size: number): T[][] {
@@ -120,12 +141,13 @@ async function runWithConcurrency<T>(
   await Promise.all(runners);
 }
 
-function formatStoredFacts(
-  headlineCs: string,
-  perexCs: string,
-  factsCs: string
-): string {
-  return `Nadpis: ${headlineCs.trim()}\nPerex: ${perexCs.trim()}\nFakta: ${factsCs.trim()}`;
+function formatStoredSummary(headlineCs: string, perexCs: string): string {
+  return `Nadpis: ${headlineCs.trim()}\nPerex: ${perexCs.trim()}`;
+}
+
+function buildEmbeddingText(headlineCs: string, perexCs: string): string {
+  const firstSentence = extractFirstSentence(perexCs);
+  return `${headlineCs.trim()}\n${firstSentence}`.trim();
 }
 
 async function updateRunProgress(
@@ -143,19 +165,25 @@ async function updateRunProgress(
   }
 }
 
-/**
- * Find the closest existing StoryCluster updated within the last 14 days
- * with cosine similarity >= threshold.
- */
-async function findNearestClusterInWindow(
-  embedding: number[],
-  threshold: number
-): Promise<{
+interface CandidateClusterMatch {
   id: string;
-  embedding: number[];
+  headlineCs: string;
   category: string;
+  latestPublishedAt: string;
+  embedding: number[];
   similarity: number;
-} | null> {
+  isVirtual: boolean;
+}
+
+/**
+ * Find up to 3 closest existing StoryClusters updated within the last 14 days
+ * with cosine similarity >= minThreshold.
+ */
+async function findCandidateClustersInWindow(
+  embedding: number[],
+  minThreshold: number,
+  limit = 3
+): Promise<CandidateClusterMatch[]> {
   const windowStart = new Date(
     Date.now() - PIPELINE_CONSTANTS.CLUSTER_WINDOW_DAYS * 24 * 60 * 60 * 1000
   );
@@ -167,28 +195,31 @@ async function findNearestClusterInWindow(
   const matches = await db
     .select({
       id: storyClusters.id,
-      embedding: storyClusters.embedding,
+      headlineCs: storyClusters.headlineCs,
       category: storyClusters.category,
+      latestPublishedAt: storyClusters.latestPublishedAt,
+      embedding: storyClusters.embedding,
       similarity: similarityExpr,
     })
     .from(storyClusters)
     .where(
       and(
         gte(storyClusters.updatedAt, windowStart),
-        sql`1 - (${cosineDistance(storyClusters.embedding, embedding)}) >= ${threshold}`
+        sql`1 - (${cosineDistance(storyClusters.embedding, embedding)}) >= ${minThreshold}`
       )
     )
     .orderBy(desc(similarityExpr))
-    .limit(1);
+    .limit(limit);
 
-  if (matches.length === 0) return null;
-  const top = matches[0];
-  return {
-    id: top.id,
-    embedding: top.embedding,
-    category: top.category,
-    similarity: Number(top.similarity),
-  };
+  return matches.map((m) => ({
+    id: m.id,
+    headlineCs: m.headlineCs,
+    category: m.category,
+    latestPublishedAt: m.latestPublishedAt.toISOString(),
+    embedding: m.embedding,
+    similarity: Number(m.similarity),
+    isVirtual: false,
+  }));
 }
 
 /**
@@ -214,14 +245,14 @@ async function refreshClusterMetadata(clusterId: string): Promise<void> {
 
   const bestArticleId = selectBestArticleId(clusterArticles);
 
-  // Deterministic image selection: bestArticle.imageUrl first, then highest sourcePriority DESC
   const bestArt = clusterArticles.find((a) => a.id === bestArticleId);
   let chosenImageUrl = bestArt?.imageUrl ?? null;
   if (!chosenImageUrl) {
     const byPriority = [...clusterArticles].sort(
       (a, b) => b.sourcePriority - a.sourcePriority
     );
-    chosenImageUrl = byPriority.find((a) => Boolean(a.imageUrl))?.imageUrl ?? null;
+    chosenImageUrl =
+      byPriority.find((a) => Boolean(a.imageUrl))?.imageUrl ?? null;
   }
 
   let firstPub = clusterArticles[0].publishedAt;
@@ -244,6 +275,7 @@ async function refreshClusterMetadata(clusterId: string): Promise<void> {
 
 /**
  * Krok D: Conditional synthesis for merged clusters with >= 2 published articles.
+ * Feeds directly headlineCs + perexCs (no facts_cs).
  */
 async function synthesizeCluster(
   clusterId: string,
@@ -313,7 +345,7 @@ async function synthesizeCluster(
 
   return {
     clusterId,
-    embedText: `${headlineCs}\n${perexCs}`,
+    embedText: buildEmbeddingText(headlineCs, perexCs),
   };
 }
 
@@ -382,14 +414,16 @@ async function flushSourceHealthDeltas(
           });
       }
     } catch (err) {
-      console.warn(`[pipeline] Failed updating source_health for ${sourceId}:`, err);
+      console.warn(
+        `[pipeline] Failed updating source_health for ${sourceId}:`,
+        err
+      );
     }
   }
 }
 
 /**
- * Create a RUNNING pipeline_runs record immediately and trigger pipeline asynchronously
- * (used by manual UI refresh so Cloudflare's 100s timeout is never hit).
+ * Create a RUNNING pipeline_runs record immediately and trigger pipeline asynchronously.
  */
 export async function startNewsPipelineAsync(
   trigger: "cron" | "manual" = "manual"
@@ -416,7 +450,6 @@ export async function startNewsPipelineAsync(
   const runId = runRow.id;
   global.__activePipelineRunId = runId;
 
-  // Fire and forget in background
   void executePipelineBody(runId, trigger).catch((err) => {
     console.error(`[pipeline] Unhandled async error in run ${runId}:`, err);
   });
@@ -442,11 +475,14 @@ export async function runNewsPipeline(
       fetchedCount: 0,
       newArticlesCount: 0,
       urlFilteredCount: 0,
+      b2SkippedCleanCs: 0,
       publishedCount: 0,
       junkCount: 0,
       clustersCreated: 0,
       clustersUpdated: 0,
       clustersSynthesized: 0,
+      grayZoneEvaluated: 0,
+      grayZoneMerged: 0,
       estimatedCostUsd: 0,
       tokenUsage: tracker.getTotals(),
     };
@@ -481,11 +517,14 @@ async function executePipelineBody(
   let fetchedCount = 0;
   let newArticlesCount = 0;
   let urlFilteredCount = 0;
+  let b2SkippedCleanCs = 0;
   let publishedCount = 0;
   let junkCount = 0;
   let clustersCreated = 0;
   let clustersUpdated = 0;
   let clustersSynthesized = 0;
+  let grayZoneEvaluated = 0;
+  let grayZoneMerged = 0;
 
   const incSource = (
     sourceId: string,
@@ -498,8 +537,10 @@ async function executePipelineBody(
 
   try {
     const { triageModel, embeddingModel } = getModelConfig();
-    const threshold = getClusterThreshold();
+    const autoMergeThreshold = getAutoMergeThreshold();
+    const grayZoneThreshold = getGrayZoneThreshold();
     const maxPerRun = getMaxArticlesPerRun();
+    const primaryIsGemini = getProviderKind(triageModel) === "gemini";
 
     // =========================================================================
     // KROK A: Stažení seznamu článků a deduplikace URL proti DB
@@ -613,7 +654,7 @@ async function executePipelineBody(
     );
 
     // =========================================================================
-    // KROK B1: Dávková triage (25 článků / 1 API volání, kompaktní JSON)
+    // KROK B1: Přísná dávková triage (25 článků / 1 API volání)
     // =========================================================================
     interface TriagedRelevant {
       item: RawFeedItem;
@@ -684,7 +725,6 @@ async function executePipelineBody(
             item,
             category: decision.cat ?? "Ostatní",
             clickbaitScore: decision.cb ?? 3,
-            // Respect rssOnly: never scrape HTML when source is marked rssOnly
             needsFetch: decision.fetch && !item.rssOnly,
           });
         }
@@ -718,14 +758,49 @@ async function executePipelineBody(
     }
 
     // =========================================================================
-    // KROK B2: Paralelní scraping (jen fetch===true, concurrency 5) + Paralelní dávkový CZ přepis (concurrency 3)
+    // KROK B2: Přeskočení B2 pro čisté CZ ne-clickbait zdroje + Scraping + Dávkový CZ přepis (BEZ facts_cs)
     // =========================================================================
+    interface ReadyArticle {
+      item: RawFeedItem;
+      category: StoryCategory;
+      headlineCs: string;
+      perexCs: string;
+      density: number;
+      imageUrl: string | null;
+    }
+
+    const readyForEmbedding: ReadyArticle[] = [];
+    const needsB2List: TriagedRelevant[] = [];
+
+    for (const rel of relevantAfterB1) {
+      if (
+        canSkipB2ForCleanCzech({
+          language: rel.item.language,
+          clickbaitScore: rel.clickbaitScore,
+          needsFetch: rel.needsFetch,
+          rssSnippet: rel.item.rssSnippet,
+        })
+      ) {
+        b2SkippedCleanCs += 1;
+        readyForEmbedding.push({
+          item: rel.item,
+          category: rel.category,
+          headlineCs: rel.item.originalTitle.trim(),
+          perexCs: rel.item.rssSnippet.trim(),
+          density: 7,
+          imageUrl: rel.item.imageUrl,
+        });
+      } else {
+        needsB2List.push(rel);
+      }
+    }
+
     interface ScrapedCandidate extends TriagedRelevant {
       excerpt: string;
       imageUrl: string | null;
     }
 
-    const scrapedCandidates: ScrapedCandidate[] = relevantAfterB1.map((r) => ({
+    const scrapedCandidates: ScrapedCandidate[] = needsB2List.map((r) => ({
       ...r,
       excerpt: r.item.rssSnippet,
       imageUrl: r.item.imageUrl,
@@ -757,19 +832,7 @@ async function executePipelineBody(
       );
     }
 
-    interface RewrittenArticle {
-      item: RawFeedItem;
-      category: StoryCategory;
-      headlineCs: string;
-      perexCs: string;
-      factsCs: string;
-      density: number;
-      imageUrl: string | null;
-    }
-
-    const readyForEmbedding: RewrittenArticle[] = [];
     const b2JunkRows: ScrapedCandidate[] = [];
-
     const rewriteChunks = chunkArray(
       scrapedCandidates,
       PIPELINE_CONSTANTS.REWRITE_CHUNK_SIZE
@@ -778,14 +841,18 @@ async function executePipelineBody(
       await updateRunProgress(
         runId,
         "Zpracování B2",
-        `Přepisuji ${scrapedCandidates.length} relevantních článků (${rewriteChunks.length} dávek)…`
+        `Přepisuji ${scrapedCandidates.length} článků (${rewriteChunks.length} dávek, ${b2SkippedCleanCs} čistých CZ přeskočeno)…`
       );
     }
 
     let completedRewriteBatches = 0;
+    const rewriteConcurrency = primaryIsGemini
+      ? PIPELINE_CONSTANTS.REWRITE_CONCURRENCY_GEMINI
+      : PIPELINE_CONSTANTS.REWRITE_CONCURRENCY_OPENAI;
+
     await runWithConcurrency(
       rewriteChunks,
-      PIPELINE_CONSTANTS.REWRITE_CONCURRENCY,
+      rewriteConcurrency,
       async (chunk) => {
         const promptInput = chunk.map((c, idx) => ({
           idx,
@@ -833,14 +900,12 @@ async function executePipelineBody(
               rewritten.perex_cs.trim() ||
               candidate.excerpt.slice(0, 400) ||
               candidate.item.originalTitle;
-            const factsCs = rewritten.facts_cs.trim() || perexCs;
 
             readyForEmbedding.push({
               item: candidate.item,
               category: candidate.category,
               headlineCs,
               perexCs,
-              factsCs,
               density: rewritten.density,
               imageUrl: candidate.imageUrl,
             });
@@ -883,7 +948,7 @@ async function executePipelineBody(
     }
 
     // =========================================================================
-    // KROK C: Jedno dávkové volání Embeddings + Sekvenční pgvector slučování (okno 14 dní)
+    // KROK C: Dvoustupňové hybridní slučování (1 batch Embeddings + Auto >=0.80 + Šedá zóna 0.64-0.80 LLM)
     // =========================================================================
     const clustersToSynthesize = new Set<string>();
     const touchedClusterIds = new Set<string>();
@@ -892,11 +957,12 @@ async function executePipelineBody(
       await updateRunProgress(
         runId,
         "Slučování",
-        `Vektorově slučuji ${readyForEmbedding.length} článků…`
+        `Generuji embeddingy pro ${readyForEmbedding.length} článků…`
       );
 
-      const embedInputs = readyForEmbedding.map(
-        (r) => `${r.headlineCs}\n${r.perexCs}`
+      // Čistý český kompaktní vstup: headline_cs + 1. věta perex_cs
+      const embedInputs = readyForEmbedding.map((r) =>
+        buildEmbeddingText(r.headlineCs, r.perexCs)
       );
       const embeddings = await generateEmbeddingsBatch({
         texts: embedInputs,
@@ -904,20 +970,170 @@ async function executePipelineBody(
         tracker,
       });
 
-      // Sekvenční smyčka (duplikáty v rámci jednoho běhu se korektně sloučí)
+      // Phase C1: Find up to 3 candidates (>= 0.64) across DB (14d) AND earlier articles in this run
+      interface MergePlan {
+        autoMatch: CandidateClusterMatch | null;
+        grayZoneCandidates: CandidateClusterMatch[];
+      }
+
+      const mergePlans: MergePlan[] = [];
+
+      for (let i = 0; i < readyForEmbedding.length; i++) {
+        const emb = embeddings[i];
+        const dbCandidates = await findCandidateClustersInWindow(
+          emb,
+          grayZoneThreshold,
+          3
+        );
+
+        // Also compare against earlier articles in this same run to merge intra-run duplicates
+        const inRunCandidates: CandidateClusterMatch[] = [];
+        for (let j = 0; j < i; j++) {
+          const sim = cosineSimilarity(emb, embeddings[j]);
+          if (sim >= grayZoneThreshold) {
+            const earlier = readyForEmbedding[j];
+            inRunCandidates.push({
+              id: `new:${j}`,
+              headlineCs: earlier.headlineCs,
+              category: earlier.category,
+              latestPublishedAt: earlier.item.publishedAt.toISOString(),
+              embedding: embeddings[j],
+              similarity: sim,
+              isVirtual: true,
+            });
+          }
+        }
+
+        const combined = [...dbCandidates, ...inRunCandidates]
+          .sort((a, b) => b.similarity - a.similarity)
+          .slice(0, 3);
+
+        if (combined.length > 0 && combined[0].similarity >= autoMergeThreshold) {
+          mergePlans.push({
+            autoMatch: combined[0],
+            grayZoneCandidates: [],
+          });
+        } else if (combined.length > 0) {
+          mergePlans.push({
+            autoMatch: null,
+            grayZoneCandidates: combined,
+          });
+        } else {
+          mergePlans.push({
+            autoMatch: null,
+            grayZoneCandidates: [],
+          });
+        }
+      }
+
+      // Phase C2: Batch LLM Judge for ALL gray-zone items (0.64 <= similarity < 0.80)
+      const grayZoneIndices = mergePlans
+        .map((plan, idx) => (plan.grayZoneCandidates.length > 0 ? idx : -1))
+        .filter((idx) => idx >= 0);
+
+      grayZoneEvaluated = grayZoneIndices.length;
+      const judgeDecisions = new Map<number, CandidateClusterMatch>();
+
+      if (grayZoneIndices.length > 0) {
+        await updateRunProgress(
+          runId,
+          "Slučování",
+          `Ověřuji ${grayZoneIndices.length} témat v šedé zóně (0.64–0.80)…`
+        );
+
+        const judgeChunks = chunkArray(
+          grayZoneIndices,
+          PIPELINE_CONSTANTS.JUDGE_CHUNK_SIZE
+        );
+
+        for (const chunkIndices of judgeChunks) {
+          const payload = chunkIndices.map((articleIdx) => {
+            const art = readyForEmbedding[articleIdx];
+            const candidates = mergePlans[articleIdx].grayZoneCandidates;
+            return {
+              idx: articleIdx,
+              article: {
+                headline_cs: art.headlineCs,
+                first_sentence: extractFirstSentence(art.perexCs),
+              },
+              candidates: candidates.map((c) => ({
+                clusterId: c.id,
+                headlineCs: c.headlineCs,
+                latestPublishedAt: c.latestPublishedAt,
+              })),
+            };
+          });
+
+          try {
+            const judgeResult = await generateStructuredJson({
+              stage: "clusterJudgeC",
+              model: triageModel,
+              systemPrompt: CLUSTER_JUDGE_SYSTEM_PROMPT,
+              userPrompt: JSON.stringify(payload),
+              schema: clusterJudgeBatchSchema,
+              jsonSchema: CLUSTER_JUDGE_JSON_SCHEMA,
+              tracker,
+            });
+
+            for (const decision of judgeResult.items) {
+              if (!decision.clusterId) continue;
+              const plan = mergePlans[decision.idx];
+              if (!plan) continue;
+              const matched = plan.grayZoneCandidates.find(
+                (c) => c.id === decision.clusterId
+              );
+              if (matched) {
+                judgeDecisions.set(decision.idx, matched);
+                grayZoneMerged += 1;
+              }
+            }
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            console.error(`[pipeline] Step C gray-zone judge failed:`, message);
+          }
+        }
+      }
+
+      // Phase C3: Sequential insertion resolving both DB and transitive in-run merges
+      const resolvedClusterIdByIdx = new Map<number, string>();
+      const clusterMetaCache = new Map<
+        string,
+        { embedding: number[]; category: string }
+      >();
+
       for (let i = 0; i < readyForEmbedding.length; i++) {
         const candidate = readyForEmbedding[i];
         const embedding = embeddings[i];
+        const plan = mergePlans[i];
+        const chosenMatch = plan.autoMatch ?? judgeDecisions.get(i) ?? null;
 
         try {
-          const nearest = await findNearestClusterInWindow(embedding, threshold);
-          const storedFacts = formatStoredFacts(
+          const storedSummary = formatStoredSummary(
             candidate.headlineCs,
-            candidate.perexCs,
-            candidate.factsCs
+            candidate.perexCs
           );
 
-          if (!nearest) {
+          // Resolve virtual "new:<j>" IDs transitively to the real DB cluster created for article j
+          let targetDbClusterId: string | null = null;
+          const matchSimilarity = chosenMatch?.similarity ?? 0;
+
+          if (chosenMatch) {
+            if (chosenMatch.isVirtual && chosenMatch.id.startsWith("new:")) {
+              const refIdx = Number(chosenMatch.id.slice(4));
+              targetDbClusterId = resolvedClusterIdByIdx.get(refIdx) ?? null;
+            } else {
+              targetDbClusterId = chosenMatch.id;
+              if (!clusterMetaCache.has(chosenMatch.id)) {
+                clusterMetaCache.set(chosenMatch.id, {
+                  embedding: chosenMatch.embedding,
+                  category: chosenMatch.category,
+                });
+              }
+            }
+          }
+
+          if (!targetDbClusterId) {
+            // Create brand-new StoryCluster
             const [createdCluster] = await db
               .insert(storyClusters)
               .values({
@@ -943,7 +1159,7 @@ async function executePipelineBody(
                 language: candidate.item.language,
                 status: "PUBLISHED",
                 rssSnippet: candidate.item.rssSnippet || null,
-                extractedFacts: storedFacts,
+                extractedFacts: storedSummary,
                 informationDensityScore: candidate.density,
                 imageUrl: candidate.imageUrl,
                 publishedAt: candidate.item.publishedAt,
@@ -956,9 +1172,15 @@ async function executePipelineBody(
                 .update(storyClusters)
                 .set({ bestArticleId: inserted[0].id })
                 .where(eq(storyClusters.id, createdCluster.id));
+
               publishedCount += 1;
               clustersCreated += 1;
               touchedClusterIds.add(createdCluster.id);
+              resolvedClusterIdByIdx.set(i, createdCluster.id);
+              clusterMetaCache.set(createdCluster.id, {
+                embedding,
+                category: candidate.category,
+              });
               incSource(candidate.item.sourceId, "published");
             } else {
               await db
@@ -966,7 +1188,7 @@ async function executePipelineBody(
                 .where(eq(storyClusters.id, createdCluster.id));
             }
           } else {
-            // Připnutí k existujícímu clusteru (NIKDY neměnit user_article_states.status)
+            // Attach to existing DB cluster (NEVER alter user_article_states.status)
             const existingArticles = await db
               .select({
                 sourcePriority: articles.sourcePriority,
@@ -974,7 +1196,7 @@ async function executePipelineBody(
               .from(articles)
               .where(
                 and(
-                  eq(articles.clusterId, nearest.id),
+                  eq(articles.clusterId, targetDbClusterId),
                   eq(articles.status, "PUBLISHED")
                 )
               );
@@ -988,7 +1210,7 @@ async function executePipelineBody(
             const inserted = await db
               .insert(articles)
               .values({
-                clusterId: nearest.id,
+                clusterId: targetDbClusterId,
                 sourceId: candidate.item.sourceId,
                 sourceName: candidate.item.sourceName,
                 sourcePriority: candidate.item.sourcePriority,
@@ -997,7 +1219,7 @@ async function executePipelineBody(
                 language: candidate.item.language,
                 status: "PUBLISHED",
                 rssSnippet: candidate.item.rssSnippet || null,
-                extractedFacts: storedFacts,
+                extractedFacts: storedSummary,
                 informationDensityScore: candidate.density,
                 imageUrl: candidate.imageUrl,
                 publishedAt: candidate.item.publishedAt,
@@ -1008,42 +1230,68 @@ async function executePipelineBody(
             if (inserted.length > 0) {
               publishedCount += 1;
               incSource(candidate.item.sourceId, "published");
+              resolvedClusterIdByIdx.set(i, targetDbClusterId);
 
-              const updatedEmbedding = blendAndNormalizeEmbeddings(
-                nearest.embedding,
-                embedding,
-                existingArticles.length
-              );
-
-              await db
-                .update(storyClusters)
-                .set({
-                  embedding: updatedEmbedding,
-                  category:
-                    nearest.category === "Praha 6 & Praha" ||
-                    candidate.category === "Praha 6 & Praha"
-                      ? "Praha 6 & Praha"
-                      : nearest.category,
-                  updatedAt: new Date(),
-                })
-                .where(eq(storyClusters.id, nearest.id));
-
-              if (!touchedClusterIds.has(nearest.id)) {
-                clustersUpdated += 1;
-                touchedClusterIds.add(nearest.id);
+              let cachedMeta = clusterMetaCache.get(targetDbClusterId);
+              if (!cachedMeta) {
+                const [row] = await db
+                  .select({
+                    embedding: storyClusters.embedding,
+                    category: storyClusters.category,
+                  })
+                  .from(storyClusters)
+                  .where(eq(storyClusters.id, targetDbClusterId))
+                  .limit(1);
+                if (row) {
+                  cachedMeta = {
+                    embedding: row.embedding,
+                    category: row.category,
+                  };
+                }
               }
 
-              // Deterministický přepočet bestArticleId, imageUrl, firstPublishedAt, latestPublishedAt
-              await refreshClusterMetadata(nearest.id);
+              if (cachedMeta) {
+                const updatedEmbedding = blendAndNormalizeEmbeddings(
+                  cachedMeta.embedding,
+                  embedding,
+                  existingArticles.length
+                );
+                const mergedCategory =
+                  cachedMeta.category === "Praha 6 & Praha" ||
+                  candidate.category === "Praha 6 & Praha"
+                    ? "Praha 6 & Praha"
+                    : cachedMeta.category;
+
+                await db
+                  .update(storyClusters)
+                  .set({
+                    embedding: updatedEmbedding,
+                    category: mergedCategory,
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(storyClusters.id, targetDbClusterId));
+
+                clusterMetaCache.set(targetDbClusterId, {
+                  embedding: updatedEmbedding,
+                  category: mergedCategory,
+                });
+              }
+
+              if (!touchedClusterIds.has(targetDbClusterId)) {
+                clustersUpdated += 1;
+                touchedClusterIds.add(targetDbClusterId);
+              }
+
+              await refreshClusterMetadata(targetDbClusterId);
 
               const skipSynthesis =
                 hasTopPrioritySource &&
                 candidate.item.sourcePriority < maxExistingPriority &&
-                nearest.similarity >=
+                matchSimilarity >=
                   PIPELINE_CONSTANTS.HIGH_SIMILARITY_SKIP_SYNTHESIS;
 
               if (!skipSynthesis) {
-                clustersToSynthesize.add(nearest.id);
+                clustersToSynthesize.add(targetDbClusterId);
               }
             }
           }
@@ -1071,9 +1319,10 @@ async function executePipelineBody(
       );
     }
 
+    const synthConcurrency = primaryIsGemini ? 1 : 3;
     await runWithConcurrency(
       Array.from(clustersToSynthesize),
-      3,
+      synthConcurrency,
       async (clusterId) => {
         try {
           const res = await synthesizeCluster(clusterId, tracker);
@@ -1113,16 +1362,18 @@ async function executePipelineBody(
       }
     }
 
-    // Aktualizace zdraví všech zdrojů v source_health
     await flushSourceHealthDeltas(sourceDeltas);
 
     const tokenUsage = tracker.getTotals();
-    const estimatedCostUsd = estimateRunCostUsd(tokenUsage);
+    const estimatedCostUsd = tokenUsage.estimatedCostUsd;
     const durationMs = Date.now() - startedAt;
     const detailsJson: PipelineRunDetails = {
       sourceErrors,
       apiCalls: tokenUsage.apiCalls,
       clustersSynthesized,
+      b2SkippedCleanCs,
+      grayZoneEvaluated,
+      grayZoneMerged,
     };
 
     await db
@@ -1147,6 +1398,10 @@ async function executePipelineBody(
         completionTokens: tokenUsage.completionTokens,
         embeddingTokens: tokenUsage.embeddingTokens,
         estimatedCostUsd,
+        primaryRequests: tokenUsage.primaryRequests,
+        fallbackRequests: tokenUsage.fallbackRequests,
+        rateLimitWaits: tokenUsage.rateLimitWaits,
+        providerBreakdownJson: tokenUsage.providerBreakdown,
         errorMessage: null,
         errorSummary:
           sourceErrors.length > 0 ? JSON.stringify(sourceErrors) : null,
@@ -1155,7 +1410,7 @@ async function executePipelineBody(
       .where(eq(pipelineRuns.id, runId));
 
     console.log(
-      `[pipeline] Run ${runId} COMPLETED in ${durationMs}ms | url_filtered=${urlFilteredCount} published=${publishedCount} junk=${junkCount} clusters(+${clustersCreated}/~${clustersUpdated}) step_d_clusters=${clustersSynthesized} | api_calls=${tokenUsage.apiCalls} prompt_tokens=${tokenUsage.promptTokens} cached_tokens=${tokenUsage.cachedTokens} completion_tokens=${tokenUsage.completionTokens} embed_tokens=${tokenUsage.embeddingTokens} est_usd=$${estimatedCostUsd.toFixed(4)}`
+      `[pipeline] Run ${runId} COMPLETED in ${durationMs}ms | url_filtered=${urlFilteredCount} b2_skipped_cs=${b2SkippedCleanCs} published=${publishedCount} junk=${junkCount} clusters(+${clustersCreated}/~${clustersUpdated}) gray_zone=${grayZoneMerged}/${grayZoneEvaluated} step_d=${clustersSynthesized} | primary=${tokenUsage.primaryRequests} fallback=${tokenUsage.fallbackRequests} waits_429=${tokenUsage.rateLimitWaits} | tokens(prompt=${tokenUsage.promptTokens}, cached=${tokenUsage.cachedTokens}, out=${tokenUsage.completionTokens}, reasoning=${tokenUsage.reasoningTokens}, embed=${tokenUsage.embeddingTokens}) est_usd=$${estimatedCostUsd.toFixed(4)}`
     );
 
     return {
@@ -1167,18 +1422,21 @@ async function executePipelineBody(
       fetchedCount,
       newArticlesCount,
       urlFilteredCount,
+      b2SkippedCleanCs,
       publishedCount,
       junkCount,
       clustersCreated,
       clustersUpdated,
       clustersSynthesized,
+      grayZoneEvaluated,
+      grayZoneMerged,
       estimatedCostUsd,
       tokenUsage,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const tokenUsage = tracker.getTotals();
-    const estimatedCostUsd = estimateRunCostUsd(tokenUsage);
+    const estimatedCostUsd = tokenUsage.estimatedCostUsd;
     const durationMs = Date.now() - startedAt;
     console.error(`[pipeline] Run ${runId} FAILED:`, message);
 
@@ -1206,12 +1464,19 @@ async function executePipelineBody(
         completionTokens: tokenUsage.completionTokens,
         embeddingTokens: tokenUsage.embeddingTokens,
         estimatedCostUsd,
+        primaryRequests: tokenUsage.primaryRequests,
+        fallbackRequests: tokenUsage.fallbackRequests,
+        rateLimitWaits: tokenUsage.rateLimitWaits,
+        providerBreakdownJson: tokenUsage.providerBreakdown,
         errorMessage: message,
         errorSummary: message,
         detailsJson: {
           sourceErrors,
           apiCalls: tokenUsage.apiCalls,
           clustersSynthesized,
+          b2SkippedCleanCs,
+          grayZoneEvaluated,
+          grayZoneMerged,
         },
       })
       .where(eq(pipelineRuns.id, runId));
@@ -1224,8 +1489,7 @@ async function executePipelineBody(
 }
 
 /**
- * Restore a HIDDEN_JUNK article back into the main feed:
- * Runs Step B2 CZ rewrite -> Step C embedding & 14-day clustering -> deterministic metadata -> optional Step D synthesis.
+ * Restore a HIDDEN_JUNK article back into the main feed.
  */
 export async function restoreJunkArticle(articleId: string): Promise<{
   articleId: string;
@@ -1243,7 +1507,7 @@ export async function restoreJunkArticle(articleId: string): Promise<{
 
   const tracker = new TokenUsageTracker();
   const { triageModel, embeddingModel } = getModelConfig();
-  const threshold = getClusterThreshold();
+  const autoMergeThreshold = getAutoMergeThreshold();
 
   const scraped = await fetchArticleInvertedPyramidExcerpt(article.url, 7);
   const finalImageUrl = article.imageUrl ?? scraped.imageUrl;
@@ -1274,17 +1538,21 @@ export async function restoreJunkArticle(articleId: string): Promise<{
     scraped.excerpt?.slice(0, 400) ||
     article.rssSnippet ||
     article.originalTitle;
-  const factsCs = rewritten?.facts_cs.trim() || perexCs;
   const densityScore = rewritten?.density ?? 6;
-  const storedFacts = formatStoredFacts(headlineCs, perexCs, factsCs);
+  const storedSummary = formatStoredSummary(headlineCs, perexCs);
 
   const embedding = await generateEmbedding({
-    text: `${headlineCs}\n${perexCs}`,
+    text: buildEmbeddingText(headlineCs, perexCs),
     model: embeddingModel,
     tracker,
   });
 
-  const nearest = await findNearestClusterInWindow(embedding, threshold);
+  const candidates = await findCandidateClustersInWindow(
+    embedding,
+    autoMergeThreshold,
+    1
+  );
+  const nearest = candidates[0] ?? null;
   let clusterId: string;
   let merged = false;
 
@@ -1318,7 +1586,7 @@ export async function restoreJunkArticle(articleId: string): Promise<{
       clusterId,
       status: "PUBLISHED",
       rejectionReason: null,
-      extractedFacts: storedFacts,
+      extractedFacts: storedSummary,
       informationDensityScore: densityScore,
       imageUrl: finalImageUrl,
     })
@@ -1343,7 +1611,7 @@ export async function restoreJunkArticle(articleId: string): Promise<{
 
   const tokens = tracker.getTotals();
   console.log(
-    `[pipeline] Restored junk article ${articleId} -> cluster ${clusterId} | api_calls=${tokens.apiCalls} tokens=${tokens.grandTotalTokens}`
+    `[pipeline] Restored junk article ${articleId} -> cluster ${clusterId} | primary=${tokens.primaryRequests} fallback=${tokens.fallbackRequests} tokens=${tokens.grandTotalTokens}`
   );
 
   return { articleId, clusterId };
