@@ -8,7 +8,7 @@ Full-stack webová a PWA aplikace pro osobní i multi-user zpravodajský přehle
 
 - **Úsporná 4-fázová AI pipeline (`/api/cron/fetch-news`):**
   1. **Krok A:** Stažení RSS/Atom feedů (`rss-parser`) i webových stránek (`cheerio`) dle `config/sources.json` + dávková deduplikace URL proti DB.
-  2. **Krok B1 (rychlá triage):** Levný model (`gpt-5-nano` / `gemini-2.5-flash-lite`) rozhoduje jen z titulku a RSS popisku (~80–120 tokenů). Vyřazuje bulvár, PR a běžný sport do `HIDDEN_JUNK` bez stahování HTML. Obsahuje lokální výjimku pro **Prahu 6** (Dejvice, Bubeneč, Břevnov, Střešovice, Vokovice, Veleslavín, Liboc, Ruzyně, Sedlec) a důležité události v Praze.
+  2. **Krok B1 (rychlá triage):** Levný model (`gpt-5-nano` / `gemini-3.5-flash-lite`) rozhoduje jen z titulku a RSS popisku (~80–120 tokenů). Vyřazuje bulvár, PR a běžný sport do `HIDDEN_JUNK` bez stahování HTML. Obsahuje lokální výjimku pro **Prahu 6** (Dejvice, Bubeneč, Břevnov, Střešovice, Vokovice, Veleslavín, Liboc, Ruzyně, Sedlec) a důležité události v Praze.
   3. **Krok B2 (obrácená pyramida):** Podmíněné stažení HTML (`@mozilla/readability` + `jsdom`), ořez na první 3 odstavce (max. 2 000 znaků; při `clickbait_score >= 7` max. 4 000 znaků) bez ukládání plného textu. Extrakce faktů, skóre hustoty informací a sekundární kontrola clickbaitu.
   4. **Krok C (pgvector):** Embedding `text-embedding-3-small` (1536 dim.) + kosinová podobnost (`>= 0.84`) napříč celou historií databáze (HNSW index).
   5. **Krok D (přepis):** Anti-clickbaitový český nadpis + perex (2–4 věty, obrácená pyramida) přes `gpt-5-mini` / `gpt-6-luna` a výběr nejlepšího zdroje (`sourcePriority` + `informationDensityScore`).
@@ -29,7 +29,7 @@ Vyplňte v `.env` alespoň tyto klíčové hodnoty:
 - `AUTH_SECRET` – vygenerujte příkazem `openssl rand -base64 32`
 - `CRON_SECRET` – vygenerujte příkazem `openssl rand -hex 32`
 - `SEED_ADMIN_EMAIL` a `SEED_ADMIN_PASSWORD` – váš první přihlašovací účet
-- `OPENAI_API_KEY` (případně navíc `GEMINI_API_KEY`, pokud nastavíte `AI_TRIAGE_MODEL=gemini-2.5-flash-lite`)
+- `OPENAI_API_KEY` (případně navíc `GEMINI_API_KEY`, pokud nastavíte `AI_TRIAGE_MODEL=gemini-3.5-flash-lite`)
 - `NEXTAUTH_URL` – veřejná URL vaší instance (např. `https://zpravy.mojedomena.cz`)
 
 ### 2. Spuštění přes Docker Compose

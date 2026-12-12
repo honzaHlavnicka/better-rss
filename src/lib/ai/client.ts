@@ -235,8 +235,8 @@ export class TokenUsageTracker {
 
 export function getModelConfig() {
   return {
-    triageModel: process.env.AI_TRIAGE_MODEL || "gemini-2.5-flash-lite",
-    rewriteModel: process.env.AI_REWRITE_MODEL || "gemini-2.5-flash-lite",
+    triageModel: process.env.AI_TRIAGE_MODEL || "gemini-3.5-flash-lite",
+    rewriteModel: process.env.AI_REWRITE_MODEL || "gemini-3.5-flash-lite",
     fallbackModel: process.env.AI_FALLBACK_MODEL || "gpt-6-luna",
     embeddingModel: process.env.AI_EMBEDDING_MODEL || "text-embedding-3-small",
   };
@@ -364,13 +364,21 @@ function supportsCustomTemperature(model: string): boolean {
   return true;
 }
 
-function supportsReasoningEffortNone(model: string): boolean {
+function getPreferredReasoningEffort(
+  model: string
+): "none" | "minimal" | null {
   const normalized = model.toLowerCase();
-  return (
+  if (normalized.includes("gemini-3")) {
+    return "minimal";
+  }
+  if (
     normalized.includes("gemini-2.5") ||
     normalized.startsWith("gpt-6") ||
     normalized.startsWith("gpt-5")
-  );
+  ) {
+    return "none";
+  }
+  return null;
 }
 
 function extractJsonObject(raw: string): unknown {
@@ -444,7 +452,12 @@ async function callSingleChatCompletion(options: {
     ? { temperature: 0.1 }
     : {};
 
-  const attemptCall = async (useSchema: boolean, useReasoningNone: boolean) => {
+  const preferredEffort = getPreferredReasoningEffort(options.model);
+
+  const attemptCall = async (
+    useSchema: boolean,
+    effort: "none" | "minimal" | null
+  ) => {
     const body: Record<string, unknown> = {
       model: options.model,
       messages: [
@@ -463,7 +476,7 @@ async function callSingleChatCompletion(options: {
             }
           : { type: "json_object" },
       ...tempField,
-      ...(useReasoningNone ? { reasoning_effort: "none" } : {}),
+      ...(effort ? { reasoning_effort: effort } : {}),
     };
 
     return client.chat.completions.create(
@@ -471,29 +484,28 @@ async function callSingleChatCompletion(options: {
     );
   };
 
-  const wantReasoningNone = supportsReasoningEffortNone(options.model);
   const wantSchema = Boolean(options.jsonSchema);
 
   try {
-    return await attemptCall(wantSchema, wantReasoningNone);
+    return await attemptCall(wantSchema, preferredEffort);
   } catch (err) {
     const status = (err as { status?: number })?.status;
     if (status !== 400) throw err;
 
     // Gracefully strip reasoning_effort or strict json_schema if rejected with 400
-    if (wantReasoningNone) {
+    if (preferredEffort) {
       try {
-        return await attemptCall(wantSchema, false);
+        return await attemptCall(wantSchema, null);
       } catch (err2) {
         if ((err2 as { status?: number })?.status !== 400 || !wantSchema) {
           throw err2;
         }
-        return await attemptCall(false, false);
+        return await attemptCall(false, null);
       }
     }
 
     if (wantSchema) {
-      return await attemptCall(false, false);
+      return await attemptCall(false, null);
     }
 
     throw err;
