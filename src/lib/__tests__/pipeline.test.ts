@@ -17,11 +17,15 @@ import {
   selectBestArticleId,
 } from "@/lib/pipeline/scoring";
 import {
+  REWRITE_B2_SYSTEM_PROMPT,
+  SYNTHESIZE_D_SYSTEM_PROMPT,
+  TRIAGE_B1_SYSTEM_PROMPT,
   clusterJudgeBatchSchema,
   rewriteB2BatchSchema,
   synthesizeDSchema,
   triageB1BatchSchema,
 } from "@/lib/ai/prompts";
+import { STORY_CATEGORIES } from "@/lib/constants";
 
 describe("sources, URL pre-filter, XML sanitize, images & inverted pyramid", () => {
   it("loads and validates config/sources.json", async () => {
@@ -265,38 +269,69 @@ describe("AI batch & synthesis JSON schemas", () => {
     ).toBe(false);
   });
 
-  it("parses Step B2 batch CZ rewrite (without facts_cs), gray-zone judge, and Step D synthesis payloads", () => {
+  it("parses Step B2 batch CZ rewrite (with cat correction), short-ID gray-zone judge, and Step D synthesis payloads", () => {
     const b2 = rewriteB2BatchSchema.parse({
       items: [
         {
           idx: 0,
           still_relevant: true,
-          headline_cs:
-            "Praha 6 od pondělí omezí provoz v ulici Jugoslávských partyzánů",
+          cat: "Praha 6 & Praha",
+          headline_cs: "Praha 6 omezí provoz v Dejvicích",
           perex_cs:
             "Městská část Praha 6 od pondělí částečně uzavře část ulice Jugoslávských partyzánů v Dejvicích kvůli opravě vodovodu. Omezení potrvá pět dní a autobusy pojedou po objížďce.",
           density: 8,
         },
+        {
+          idx: 1,
+          still_relevant: false,
+          cat: null,
+          headline_cs: "",
+          perex_cs: "",
+          density: 0, // out-of-range small-model glitch clamped safely to 1
+        },
       ],
     });
+    expect(b2.items[0].cat).toBe("Praha 6 & Praha");
     expect(b2.items[0].density).toBe(8);
+    expect(b2.items[1].density).toBe(1);
+    expect(b2.items[1].cat).toBeNull();
+
+    // Triage B1 resilience against minor small-model glitches
+    const b1Edge = triageB1BatchSchema.parse({
+      items: [
+        { idx: 0, rel: true, rej: "", cat: "Neexistujici", cb: 0, fetch: false },
+      ],
+    });
+    expect(b1Edge.items[0].rej).toBeNull();
+    expect(b1Edge.items[0].cat).toBeNull();
+    expect(b1Edge.items[0].cb).toBe(1);
 
     const judge = clusterJudgeBatchSchema.parse({
       items: [
-        { idx: 0, clusterId: "cluster-123" },
-        { idx: 1, clusterId: null },
+        { idx: 0, matchId: 1 },
+        { idx: 1, matchId: "2" },
+        { idx: 2, matchId: 0 },
+        { idx: 3, matchId: null },
       ],
     });
-    expect(judge.items[0].clusterId).toBe("cluster-123");
-    expect(judge.items[1].clusterId).toBeNull();
+    expect(judge.items[0].matchId).toBe(1);
+    expect(judge.items[1].matchId).toBe(2);
+    expect(judge.items[2].matchId).toBeNull();
+    expect(judge.items[3].matchId).toBeNull();
 
     const d = synthesizeDSchema.parse({
-      headline_cs:
-        "Praha 6 od 15. prosince uzavře část ulice Jugoslávských partyzánů",
+      headline_cs: "Praha 6 uzavře část ulice v Dejvicích",
       perex_cs:
         "Městská část Praha 6 od 15. prosince uzavře úsek ulice Jugoslávských partyzánů v Dejvicích kvůli havarijní opravě vodovodu. Omezení potrvá pět dní a autobusové linky pojedou po objízdné trase.",
       category: "Praha 6 & Praha",
     });
     expect(d.headline_cs).toContain("Praha 6");
+
+    // Verify STORY_CATEGORIES are dynamically interpolated into all prompts
+    for (const cat of STORY_CATEGORIES) {
+      expect(TRIAGE_B1_SYSTEM_PROMPT).toContain(`"${cat}"`);
+      expect(REWRITE_B2_SYSTEM_PROMPT).toContain(`"${cat}"`);
+      expect(SYNTHESIZE_D_SYSTEM_PROMPT).toContain(`"${cat}"`);
+    }
   });
 });

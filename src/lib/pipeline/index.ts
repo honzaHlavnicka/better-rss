@@ -894,16 +894,24 @@ async function executePipelineBody(
               continue;
             }
 
-            const headlineCs =
-              rewritten.headline_cs.trim() || candidate.item.originalTitle;
+            const rawHeadline = rewritten.headline_cs.trim();
+            const rawPerex = rewritten.perex_cs.trim();
+            if (!rawHeadline || !rawPerex) {
+              console.warn(
+                `[pipeline] Step B2 returned empty ${!rawHeadline ? "headline_cs" : "perex_cs"} with still_relevant=true for ${candidate.item.url}; using safe fallback.`
+              );
+            }
+
+            const headlineCs = rawHeadline || candidate.item.originalTitle;
             const perexCs =
-              rewritten.perex_cs.trim() ||
+              rawPerex ||
               candidate.excerpt.slice(0, 400) ||
               candidate.item.originalTitle;
+            const finalCategory = rewritten.cat ?? candidate.category;
 
             readyForEmbedding.push({
               item: candidate.item,
-              category: candidate.category,
+              category: finalCategory,
               headlineCs,
               perexCs,
               density: rewritten.density,
@@ -1047,20 +1055,33 @@ async function executePipelineBody(
         );
 
         for (const chunkIndices of judgeChunks) {
+          const localCandidateMap = new Map<
+            number,
+            Map<number, CandidateClusterMatch>
+          >();
+
           const payload = chunkIndices.map((articleIdx) => {
             const art = readyForEmbedding[articleIdx];
             const candidates = mergePlans[articleIdx].grayZoneCandidates;
+            const idMap = new Map<number, CandidateClusterMatch>();
+            localCandidateMap.set(articleIdx, idMap);
+
             return {
               idx: articleIdx,
               article: {
                 headline_cs: art.headlineCs,
                 first_sentence: extractFirstSentence(art.perexCs),
+                publishedAt: art.item.publishedAt.toISOString().slice(0, 16),
               },
-              candidates: candidates.map((c) => ({
-                clusterId: c.id,
-                headlineCs: c.headlineCs,
-                latestPublishedAt: c.latestPublishedAt,
-              })),
+              candidates: candidates.map((c, candIdx) => {
+                const localId = candIdx + 1;
+                idMap.set(localId, c);
+                return {
+                  id: localId,
+                  headlineCs: c.headlineCs,
+                  latestPublishedAt: c.latestPublishedAt.slice(0, 16),
+                };
+              }),
             };
           });
 
@@ -1076,12 +1097,10 @@ async function executePipelineBody(
             });
 
             for (const decision of judgeResult.items) {
-              if (!decision.clusterId) continue;
-              const plan = mergePlans[decision.idx];
-              if (!plan) continue;
-              const matched = plan.grayZoneCandidates.find(
-                (c) => c.id === decision.clusterId
-              );
+              if (decision.matchId === null) continue;
+              if (judgeDecisions.has(decision.idx)) continue;
+              const idMap = localCandidateMap.get(decision.idx);
+              const matched = idMap?.get(decision.matchId);
               if (matched) {
                 judgeDecisions.set(decision.idx, matched);
                 grayZoneMerged += 1;
@@ -1538,6 +1557,7 @@ export async function restoreJunkArticle(articleId: string): Promise<{
     scraped.excerpt?.slice(0, 400) ||
     article.rssSnippet ||
     article.originalTitle;
+  const restoredCategory = rewritten?.cat ?? "Ostatní";
   const densityScore = rewritten?.density ?? 6;
   const storedSummary = formatStoredSummary(headlineCs, perexCs);
 
@@ -1569,7 +1589,7 @@ export async function restoreJunkArticle(articleId: string): Promise<{
       .values({
         headlineCs,
         perexCs,
-        category: "Ostatní",
+        category: restoredCategory,
         embedding,
         bestArticleId: articleId,
         imageUrl: finalImageUrl,
