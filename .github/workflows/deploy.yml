@@ -178,10 +178,10 @@ jobs:
             exit 1
           fi
 
-          echo "[deploy] Waiting for internal health check..."
+          echo "[deploy] Waiting for internal health check (/api/health)..."
           HEALTHY=0
           for _ in $(seq 1 30); do
-            if docker exec "$APP_CID" node -e "fetch('http://127.0.0.1:3000/login').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))" >/dev/null 2>&1; then
+            if docker exec "$APP_CID" node -e "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))" >/dev/null 2>&1; then
               HEALTHY=1
               break
             fi
@@ -189,7 +189,7 @@ jobs:
           done
 
           if [ "$HEALTHY" -ne 1 ]; then
-            echo "::error::App failed health check within 60s. Recent container logs:"
+            echo "::error::App failed /api/health check within 60s. Recent container logs:"
             docker logs "$APP_CID" --tail 50
             exit 1
           fi
@@ -203,15 +203,22 @@ jobs:
         env:
           DEPLOY_PUBLIC_URL: ${{ vars.DEPLOY_PUBLIC_URL }}
         run: |
-          TARGET="${DEPLOY_PUBLIC_URL%/}/login"
+          TARGET="${DEPLOY_PUBLIC_URL%/}/api/health"
+          HDR_FILE="$(mktemp)"
+          trap 'rm -f "$HDR_FILE"' EXIT
+
           for i in $(seq 1 10); do
-            STATUS=$(curl -sS -o /dev/null -w "%{http_code}" "$TARGET" || echo "000")
+            STATUS=$(curl -sS -D "$HDR_FILE" -o /dev/null -w "%{http_code}" -H "Accept: application/json" "$TARGET" || echo "000")
             if [ "$STATUS" = "200" ]; then
               echo "Public health check OK: ${TARGET} -> HTTP ${STATUS}"
+              exit 0
+            fi
+            if [ "$STATUS" = "403" ] && grep -qiE '^cf-mitigated:|^server:.*cloudflare' "$HDR_FILE"; then
+              echo "::warning::Cloudflare challenged GitHub Actions runner on ${TARGET} (HTTP 403). Internal VPS /api/health check already passed. Add a Cloudflare WAF Skip rule for /api/health if you want external 200 verification."
               exit 0
             fi
             echo "Attempt ${i}/10: ${TARGET} -> HTTP ${STATUS}, retrying..."
             sleep 3
           done
-          echo "::error::Public endpoint ${TARGET} did not return HTTP 200."
+          echo "::error::Public endpoint ${TARGET} did not return HTTP 200 (last status: ${STATUS})."
           exit 1

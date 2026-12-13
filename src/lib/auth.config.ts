@@ -17,6 +17,7 @@ export const authConfig: NextAuthConfig = {
       if (
         pathname === "/login" ||
         pathname === "/register" ||
+        pathname === "/api/health" ||
         pathname.startsWith("/api/auth") ||
         pathname.startsWith("/api/cron") ||
         pathname === "/manifest.json" ||

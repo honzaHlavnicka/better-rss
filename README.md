@@ -87,7 +87,7 @@ pnpm dev
 Workflow [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) při každém `push` do větve `main` (nebo ručním spuštění přes **Actions → CI & Deploy → Run workflow**):
 1. Spustí CI kontroly (`pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build`).
 2. Synchronizuje zdrojové soubory přes `rsync` na VPS (soubor `.env` na serveru zůstává nedotčený).
-3. Sestaví nový Docker image, restartuje změněné kontejnery (`docker compose up -d --remove-orphans`) a ověří interní i volitelný veřejný health check (`/login` → HTTP `200`).
+3. Sestaví nový Docker image, restartuje změněné kontejnery (`docker compose up -d --remove-orphans`) a ověří interní i volitelný veřejný health check (`/api/health` → HTTP `200`).
 
 ### Povinné GitHub Secrets (`Settings → Secrets and variables → Actions → Secrets`)
 - `VPS_HOST` – IP adresa nebo doména VPS
