@@ -1,0 +1,217 @@
+name: CI & Deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: "Rebuild Docker image without cache (--no-cache)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, Lint, Test & Build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ci-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Production build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: pnpm build
+
+  deploy:
+    name: Deploy to VPS
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.DEPLOY_PUBLIC_URL || 'https://news.honzaa.cz' }}
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate required secrets
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          if [ -z "$VPS_HOST" ] || [ -z "$VPS_USER" ] || [ -z "$VPS_SSH_KEY" ]; then
+            echo "::error::Missing required GitHub Secrets: VPS_HOST, VPS_USER, and VPS_SSH_KEY must all be configured."
+            exit 1
+          fi
+
+      - name: Configure SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || vars.VPS_PORT || '22' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          if [ -n "$VPS_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$VPS_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" > ~/.ssh/known_hosts
+          fi
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Sync project files to VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT || vars.VPS_PORT || '22' }}
+          VPS_DEPLOY_PATH: ${{ vars.VPS_DEPLOY_PATH || '/opt/better-rss' }}
+        run: |
+          SSH_OPTS="ssh -i ~/.ssh/deploy_key -p ${VPS_PORT} -o StrictHostKeyChecking=yes -o BatchMode=yes"
+
+          $SSH_OPTS "${VPS_USER}@${VPS_HOST}" "mkdir -p '${VPS_DEPLOY_PATH}'"
+
+          rsync -az --delete \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            --exclude='node_modules/' \
+            --exclude='.next/' \
+            --include='.env.example' \
+            --exclude='.env' \
+            --exclude='.env.*' \
+            --exclude='*.log' \
+            --exclude='*.tsbuildinfo' \
+            --exclude='coverage/' \
+            --exclude='scripts/*.cjs' \
+            --exclude='public/sw.js' \
+            --exclude='public/sw.js.map' \
+            --exclude='public/workbox-*.js' \
+            --exclude='public/workbox-*.js.map' \
+            --exclude='public/swe-worker-*.js' \
+            --exclude='public/swe-worker-*.js.map' \
+            -e "$SSH_OPTS" \
+            ./ "${VPS_USER}@${VPS_HOST}:${VPS_DEPLOY_PATH}/"
+
+      - name: Build and restart Docker services on VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT || vars.VPS_PORT || '22' }}
+          VPS_DEPLOY_PATH: ${{ vars.VPS_DEPLOY_PATH || '/opt/better-rss' }}
+          VPS_COMPOSE_FILES: ${{ vars.VPS_COMPOSE_FILES || 'docker-compose.yml docker-compose.caddy.yml' }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild || false }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "${VPS_PORT}" \
+            -o StrictHostKeyChecking=yes \
+            -o BatchMode=yes \
+            "${VPS_USER}@${VPS_HOST}" \
+            "DEPLOY_PATH=$(printf '%q' "${VPS_DEPLOY_PATH}") COMPOSE_FILES=$(printf '%q' "${VPS_COMPOSE_FILES}") FORCE_REBUILD=$(printf '%q' "${FORCE_REBUILD}") bash -s" <<'EOF'
+          set -euo pipefail
+
+          cd "$DEPLOY_PATH"
+
+          if [ ! -f .env ]; then
+            echo "::error::Missing ${DEPLOY_PATH}/.env on target VPS."
+            exit 1
+          fi
+
+          read -r -a COMPOSE_FILE_LIST <<< "$COMPOSE_FILES"
+          COMPOSE_ARGS=()
+          for file in "${COMPOSE_FILE_LIST[@]}"; do
+            COMPOSE_ARGS+=(-f "$file")
+          done
+
+          echo "[deploy] Building app Docker image..."
+          if [ "$FORCE_REBUILD" = "true" ]; then
+            docker compose "${COMPOSE_ARGS[@]}" build --no-cache app
+          else
+            docker compose "${COMPOSE_ARGS[@]}" build app
+          fi
+
+          echo "[deploy] Recreating updated containers..."
+          docker compose "${COMPOSE_ARGS[@]}" up -d --remove-orphans
+
+          APP_CID="$(docker compose "${COMPOSE_ARGS[@]}" ps -q app)"
+          if [ -z "$APP_CID" ]; then
+            echo "::error::Could not determine running app container ID."
+            exit 1
+          fi
+
+          echo "[deploy] Waiting for internal health check..."
+          HEALTHY=0
+          for _ in $(seq 1 30); do
+            if docker exec "$APP_CID" node -e "fetch('http://127.0.0.1:3000/login').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))" >/dev/null 2>&1; then
+              HEALTHY=1
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$HEALTHY" -ne 1 ]; then
+            echo "::error::App failed health check within 60s. Recent container logs:"
+            docker logs "$APP_CID" --tail 50
+            exit 1
+          fi
+
+          echo "[deploy] Container is healthy. Pruning dangling images..."
+          docker image prune -f >/dev/null || true
+          EOF
+
+      - name: Verify public endpoint
+        if: ${{ vars.DEPLOY_PUBLIC_URL != '' }}
+        env:
+          DEPLOY_PUBLIC_URL: ${{ vars.DEPLOY_PUBLIC_URL }}
+        run: |
+          TARGET="${DEPLOY_PUBLIC_URL%/}/login"
+          for i in $(seq 1 10); do
+            STATUS=$(curl -sS -o /dev/null -w "%{http_code}" "$TARGET" || echo "000")
+            if [ "$STATUS" = "200" ]; then
+              echo "Public health check OK: ${TARGET} -> HTTP ${STATUS}"
+              exit 0
+            fi
+            echo "Attempt ${i}/10: ${TARGET} -> HTTP ${STATUS}, retrying..."
+            sleep 3
+          done
+          echo "::error::Public endpoint ${TARGET} did not return HTTP 200."
+          exit 1
