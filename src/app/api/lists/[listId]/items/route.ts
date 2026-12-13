@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { userListItems, userLists } from "@/db/schema";
-import { requireSessionUser } from "@/lib/auth";
+import { requireApiUser } from "@/lib/auth";
 
 const itemSchema = z.object({
   clusterId: z.string().min(1),
@@ -22,10 +22,9 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ listId: string }> }
 ) {
-  const user = await requireSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const authResult = await requireApiUser();
+  if (authResult.errorResponse) return authResult.errorResponse;
+  const { user } = authResult;
 
   const { listId } = await context.params;
   if (!(await assertListOwner(listId, user.id))) {
@@ -67,10 +66,9 @@ export async function DELETE(
   request: Request,
   context: { params: Promise<{ listId: string }> }
 ) {
-  const user = await requireSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const authResult = await requireApiUser();
+  if (authResult.errorResponse) return authResult.errorResponse;
+  const { user } = authResult;
 
   const { listId } = await context.params;
   if (!(await assertListOwner(listId, user.id))) {

@@ -1,14 +1,21 @@
 import { redirect } from "next/navigation";
-import { auth } from "@/lib/auth";
+import { getFreshSessionUser } from "@/lib/auth";
+import { ForceSuspendedSignOut } from "@/components/ForceSuspendedSignOut";
 import { SystemDashboard } from "@/components/SystemDashboard";
 
 export const dynamic = "force-dynamic";
 
 export default async function SystemPage() {
-  const session = await auth();
-  if (!session?.user?.email) {
+  const fresh = await getFreshSessionUser();
+  if (fresh.status === "unauthenticated") {
     redirect("/login");
   }
+  if (fresh.status === "suspended") {
+    return <ForceSuspendedSignOut />;
+  }
+  if (fresh.user.role !== "ADMIN" && !fresh.user.canViewSystem) {
+    redirect("/");
+  }
 
-  return <SystemDashboard userEmail={session.user.email} />;
+  return <SystemDashboard currentUser={fresh.user} />;
 }

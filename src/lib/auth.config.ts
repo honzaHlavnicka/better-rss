@@ -11,11 +11,12 @@ export const authConfig: NextAuthConfig = {
   callbacks: {
     authorized({ auth, request: { nextUrl } }) {
       const isLoggedIn = Boolean(auth?.user);
-      const { pathname } = nextUrl;
+      const { pathname, searchParams } = nextUrl;
 
       // Public routes
       if (
         pathname === "/login" ||
+        pathname === "/register" ||
         pathname.startsWith("/api/auth") ||
         pathname.startsWith("/api/cron") ||
         pathname === "/manifest.json" ||
@@ -23,7 +24,12 @@ export const authConfig: NextAuthConfig = {
         pathname === "/sw.js" ||
         pathname.startsWith("/workbox-")
       ) {
-        if (pathname === "/login" && isLoggedIn) {
+        // Avoid redirect loop when a suspended user is redirected to /login?error=suspended
+        if (
+          (pathname === "/login" || pathname === "/register") &&
+          isLoggedIn &&
+          searchParams.get("error") !== "suspended"
+        ) {
           return Response.redirect(new URL("/", nextUrl));
         }
         return true;

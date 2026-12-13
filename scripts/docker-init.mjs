@@ -50,6 +50,13 @@ async function main() {
       console.log(`[init] Marked ${recovered.rowCount} stale RUNNING pipeline run(s) as FAILED.`);
     }
 
+    // Ensure singleton app_settings row (id = 1) exists
+    await pool.query(
+      `INSERT INTO app_settings (id, registration_enabled, user_refresh_cooldown_minutes)
+       VALUES (1, false, 90)
+       ON CONFLICT (id) DO NOTHING`
+    );
+
     // Idempotent initial admin user seed
     const seedEmail = process.env.SEED_ADMIN_EMAIL?.trim().toLowerCase();
     const seedPassword = process.env.SEED_ADMIN_PASSWORD;
@@ -63,7 +70,8 @@ async function main() {
         const userId = crypto.randomUUID();
         const passwordHash = await bcrypt.hash(seedPassword, 12);
         await pool.query(
-          "INSERT INTO users (id, email, password_hash) VALUES ($1, $2, $3)",
+          `INSERT INTO users (id, email, password_hash, role, is_suspended, can_manual_refresh, can_view_system)
+           VALUES ($1, $2, $3, 'ADMIN', false, true, true)`,
           [userId, seedEmail, passwordHash]
         );
         await pool.query(
@@ -72,7 +80,13 @@ async function main() {
         );
         console.log(`[init] Seeded initial admin user: ${seedEmail}`);
       } else {
-        console.log(`[init] Admin user already exists: ${seedEmail}`);
+        await pool.query(
+          `UPDATE users
+           SET role = 'ADMIN', can_manual_refresh = true, can_view_system = true
+           WHERE email = $1`,
+          [seedEmail]
+        );
+        console.log(`[init] Admin user verified (ADMIN): ${seedEmail}`);
       }
     }
   } finally {

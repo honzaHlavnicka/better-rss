@@ -9,13 +9,16 @@ import {
   CheckCircle2,
   Inbox,
   Keyboard,
+  KeyRound,
   LogOut,
   Settings2,
+  Shield,
   Trash2,
   User,
 } from "lucide-react";
 import { formatRelativeTimeCs } from "@/lib/format";
 import type {
+  CurrentUserDTO,
   FeedViewMode,
   PipelineRunDTO,
   UserListDTO,
@@ -30,7 +33,7 @@ export interface FeedCounts {
 }
 
 interface FeedSidebarProps {
-  userEmail: string;
+  currentUser: CurrentUserDTO;
   view: FeedViewMode;
   activeListId: string | null;
   counts: FeedCounts;
@@ -40,10 +43,11 @@ interface FeedSidebarProps {
   onCloseMobileNav: () => void;
   onOpenListsDialog: () => void;
   onOpenShortcuts: () => void;
+  onOpenChangePassword: () => void;
 }
 
 export function FeedSidebar({
-  userEmail,
+  currentUser,
   view,
   activeListId,
   counts,
@@ -53,7 +57,11 @@ export function FeedSidebar({
   onCloseMobileNav,
   onOpenListsDialog,
   onOpenShortcuts,
+  onOpenChangePassword,
 }: FeedSidebarProps) {
+  const isAdmin = currentUser.role === "ADMIN";
+  const canViewSystem = isAdmin || currentUser.canViewSystem;
+
   return (
     <div className="flex h-full flex-col justify-between">
       <div>
@@ -133,27 +141,44 @@ export function FeedSidebar({
               </button>
             </li>
 
-            <li>
-              <Link
-                href="/system"
-                onClick={onCloseMobileNav}
-                className="flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Activity className="h-4 w-4" strokeWidth={1.75} />
-                  <span>Systém &amp; Zdroje</span>
-                </span>
-                {counts.brokenSources > 0 && (
-                  <span
-                    title={`${counts.brokenSources} zdroj(ů) opakovaně selhává`}
-                    className="font-meta inline-flex items-center gap-1 text-[var(--accent)]"
-                  >
-                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                    {counts.brokenSources}
+            {canViewSystem && (
+              <li>
+                <Link
+                  href="/system"
+                  onClick={onCloseMobileNav}
+                  className="flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Activity className="h-4 w-4" strokeWidth={1.75} />
+                    <span>Systém &amp; Zdroje</span>
                   </span>
-                )}
-              </Link>
-            </li>
+                  {counts.brokenSources > 0 && (
+                    <span
+                      title={`${counts.brokenSources} zdroj(ů) opakovaně selhává`}
+                      className="font-meta inline-flex items-center gap-1 text-[var(--accent)]"
+                    >
+                      <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                      {counts.brokenSources}
+                    </span>
+                  )}
+                </Link>
+              </li>
+            )}
+
+            {isAdmin && (
+              <li>
+                <Link
+                  href="/admin"
+                  onClick={onCloseMobileNav}
+                  className="flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Shield className="h-4 w-4" strokeWidth={1.75} />
+                    <span>Administrace</span>
+                  </span>
+                </Link>
+              </li>
+            )}
           </ul>
 
           {/* Custom Lists Section */}
@@ -249,7 +274,9 @@ export function FeedSidebar({
             >
               <span className="flex min-w-0 items-center gap-2">
                 <User className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                <span className="truncate">{userEmail}</span>
+                <span className="truncate">
+                  {currentUser.name || currentUser.email}
+                </span>
               </span>
             </button>
           </DropdownMenu.Trigger>
@@ -257,17 +284,27 @@ export function FeedSidebar({
             <DropdownMenu.Content
               align="start"
               sideOffset={6}
-              className="z-50 w-52 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1 text-xs text-[var(--text-primary)]"
+              className="z-50 w-56 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1 text-xs text-[var(--text-primary)]"
             >
               <div className="border-b border-[var(--border-subtle)] px-2.5 py-2 text-[var(--text-muted)]">
                 Přihlášen jako
                 <div className="truncate font-medium text-[var(--text-primary)]">
-                  {userEmail}
+                  {currentUser.email}
                 </div>
               </div>
               <DropdownMenu.Item
+                onSelect={() => {
+                  onCloseMobileNav();
+                  onOpenChangePassword();
+                }}
+                className="mt-1 flex cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-[var(--text-secondary)] outline-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <KeyRound className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Změnit heslo</span>
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
                 onSelect={() => signOut({ callbackUrl: "/login" })}
-                className="mt-1 flex cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-[var(--accent)] outline-none hover:bg-[var(--accent-soft)]"
+                className="flex cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-[var(--accent)] outline-none hover:bg-[var(--accent-soft)]"
               >
                 <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
                 <span>Odhlásit se</span>

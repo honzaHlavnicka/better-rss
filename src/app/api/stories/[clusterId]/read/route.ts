@@ -5,7 +5,7 @@ import {
   userArticleStates,
   type UserArticleStateStatus,
 } from "@/db/schema";
-import { requireSessionUser } from "@/lib/auth";
+import { requireApiUser } from "@/lib/auth";
 
 const statePayloadSchema = z.union([
   z.object({
@@ -20,10 +20,9 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ clusterId: string }> }
 ) {
-  const user = await requireSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const authResult = await requireApiUser();
+  if (authResult.errorResponse) return authResult.errorResponse;
+  const { user } = authResult;
 
   const { clusterId } = await context.params;
 

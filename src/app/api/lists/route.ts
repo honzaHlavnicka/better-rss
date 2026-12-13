@@ -3,7 +3,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { userListItems, userLists } from "@/db/schema";
-import { requireSessionUser } from "@/lib/auth";
+import { requireApiUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -16,10 +16,9 @@ const createListSchema = z.object({
 });
 
 export async function GET() {
-  const user = await requireSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const authResult = await requireApiUser();
+  if (authResult.errorResponse) return authResult.errorResponse;
+  const { user } = authResult;
 
   try {
     const lists = await db
@@ -46,10 +45,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const user = await requireSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const authResult = await requireApiUser();
+  if (authResult.errorResponse) return authResult.errorResponse;
+  const { user } = authResult;
 
   try {
     const body = await request.json();

@@ -1,4 +1,54 @@
 export type ArticleStateStatus = "UNREAD" | "SEEN" | "READ";
+export type UserRole = "ADMIN" | "USER";
+export type TriageFeedbackVerdict =
+  | "FALSE_POSITIVE"
+  | "FALSE_NEGATIVE"
+  | "CLUSTERING"
+  | "REWRITE_QUALITY";
+
+export interface CurrentUserDTO {
+  id: string;
+  email: string;
+  name: string | null;
+  role: UserRole;
+  canManualRefresh: boolean;
+  canViewSystem: boolean;
+}
+
+export interface ManualRefreshQuotaDTO {
+  canRefresh: boolean;
+  isAdmin: boolean;
+  inCooldown: boolean;
+  cooldownMinutes: number;
+  lastRunAt: string | null;
+  minutesSinceLastRun: number | null;
+  retryAfterMinutes: number;
+  nextAvailableAt: string | null;
+}
+
+export interface AdminUserDTO {
+  id: string;
+  email: string;
+  name: string | null;
+  role: UserRole;
+  isSuspended: boolean;
+  canManualRefresh: boolean;
+  canViewSystem: boolean;
+  createdAt: string;
+}
+
+export interface AppSettingsDTO {
+  registrationEnabled: boolean;
+  userRefreshCooldownMinutes: number;
+  updatedAt: string;
+}
+
+export interface FeedbackClusterSourceDTO {
+  sourceId: string;
+  sourceName: string;
+  originalTitle: string;
+  url: string;
+}
 
 export interface StoryArticleDTO {
   id: string;
@@ -31,6 +81,7 @@ export interface StoryClusterDTO {
   readAt: string | null;
   articles: StoryArticleDTO[];
   listIds: string[];
+  hasFeedback?: boolean;
 }
 
 export interface UserListDTO {
@@ -91,7 +142,7 @@ export interface PipelineRunDTO {
 
 export interface TriageFeedbackDTO {
   id: string;
-  verdict: "FALSE_POSITIVE" | "FALSE_NEGATIVE";
+  verdict: TriageFeedbackVerdict;
   userNote: string | null;
   sourceId: string;
   sourceName: string;
@@ -99,6 +150,9 @@ export interface TriageFeedbackDTO {
   rssSnippet: string | null;
   aiCategory: string | null;
   aiRejectionReason: string | null;
+  clusterHeadlineCs: string | null;
+  clusterPerexCs: string | null;
+  clusterSourcesJson: FeedbackClusterSourceDTO[] | null;
   createdAt: string;
 }
 
@@ -123,6 +177,7 @@ export interface SystemSourceDTO {
 }
 
 export interface SystemDashboardDTO {
+  isAdmin: boolean;
   summary: {
     articlesTotal: number;
     articles24h: number;

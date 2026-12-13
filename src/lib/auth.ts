@@ -1,16 +1,39 @@
-import NextAuth from "next-auth";
+import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
+import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { users } from "@/db/schema";
+import { users, type UserRole } from "@/db/schema";
 import { authConfig } from "./auth.config";
 
 const credentialsSchema = z.object({
   email: z.string().email(),
   password: z.string().min(6),
 });
+
+export class AccountSuspendedError extends CredentialsSignin {
+  code = "ACCOUNT_SUSPENDED";
+}
+
+export interface SessionUser {
+  id: string;
+  email: string;
+  name: string | null;
+  role: UserRole;
+  isSuspended: boolean;
+  canManualRefresh: boolean;
+  canViewSystem: boolean;
+}
+
+export type FreshSessionResult =
+  | { status: "unauthenticated" }
+  | { status: "suspended"; email: string }
+  | { status: "authenticated"; user: SessionUser };
+
+export const SUSPENDED_ERROR_MESSAGE =
+  "Váš účet byl pozastaven administrátorem.";
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   ...authConfig,
@@ -40,6 +63,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         );
         if (!valid) return null;
 
+        if (user.isSuspended) {
+          throw new AccountSuspendedError();
+        }
+
         return {
           id: user.id,
           email: user.email,
@@ -49,16 +76,109 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   ],
 });
 
-export async function requireSessionUser(): Promise<{
-  id: string;
-  email: string;
-} | null> {
+/**
+ * Always verify current role, permissions, and suspension status directly against PostgreSQL
+ * instead of trusting static JWT claims.
+ */
+export async function getFreshSessionUser(): Promise<FreshSessionResult> {
   const session = await auth();
   if (!session?.user?.id || !session.user.email) {
-    return null;
+    return { status: "unauthenticated" };
   }
+
+  const [dbUser] = await db
+    .select({
+      id: users.id,
+      email: users.email,
+      name: users.name,
+      role: users.role,
+      isSuspended: users.isSuspended,
+      canManualRefresh: users.canManualRefresh,
+      canViewSystem: users.canViewSystem,
+    })
+    .from(users)
+    .where(eq(users.id, session.user.id))
+    .limit(1);
+
+  if (!dbUser) {
+    return { status: "unauthenticated" };
+  }
+
+  if (dbUser.isSuspended) {
+    return { status: "suspended", email: dbUser.email };
+  }
+
   return {
-    id: session.user.id,
-    email: session.user.email,
+    status: "authenticated",
+    user: dbUser,
   };
+}
+
+export async function requireApiUser(options?: {
+  requireAdmin?: boolean;
+  requireSystem?: boolean;
+  requireManualRefresh?: boolean;
+}): Promise<
+  | { user: SessionUser; errorResponse?: never }
+  | { user?: never; errorResponse: NextResponse }
+> {
+  const fresh = await getFreshSessionUser();
+
+  if (fresh.status === "unauthenticated") {
+    return {
+      errorResponse: NextResponse.json(
+        { error: "Unauthorized" },
+        { status: 401 }
+      ),
+    };
+  }
+
+  if (fresh.status === "suspended") {
+    return {
+      errorResponse: NextResponse.json(
+        {
+          error: SUSPENDED_ERROR_MESSAGE,
+          code: "ACCOUNT_SUSPENDED",
+        },
+        { status: 403 }
+      ),
+    };
+  }
+
+  const { user } = fresh;
+  const isAdmin = user.role === "ADMIN";
+
+  if (options?.requireAdmin && !isAdmin) {
+    return {
+      errorResponse: NextResponse.json(
+        { error: "Přístup pouze pro administrátora." },
+        { status: 403 }
+      ),
+    };
+  }
+
+  if (options?.requireSystem && !isAdmin && !user.canViewSystem) {
+    return {
+      errorResponse: NextResponse.json(
+        { error: "Nemáte oprávnění k zobrazení diagnostiky systému." },
+        { status: 403 }
+      ),
+    };
+  }
+
+  if (options?.requireManualRefresh && !isAdmin && !user.canManualRefresh) {
+    return {
+      errorResponse: NextResponse.json(
+        { error: "Nemáte oprávnění k ruční aktualizaci zpráv." },
+        { status: 403 }
+      ),
+    };
+  }
+
+  return { user };
+}
+
+export async function requireSessionUser(): Promise<SessionUser | null> {
+  const fresh = await getFreshSessionUser();
+  return fresh.status === "authenticated" ? fresh.user : null;
 }

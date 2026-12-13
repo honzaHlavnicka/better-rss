@@ -1,16 +1,23 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { handleSuspendedResponse } from "@/lib/client-auth";
 import type { PipelineRunDTO } from "@/types/news";
 
 interface UsePipelinePollingOptions {
   onCompleted: () => Promise<void> | void;
   onLastRunChange: (run: PipelineRunDTO) => void;
+  onCooldownHit?: (info: {
+    retryAfterMinutes: number;
+    nextAvailableAt: string | null;
+    lastRunAt: string | null;
+  }) => void;
 }
 
 export function usePipelinePolling({
   onCompleted,
   onLastRunChange,
+  onCooldownHit,
 }: UsePipelinePollingOptions) {
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [pipelineStage, setPipelineStage] = useState<string | null>(null);
@@ -39,6 +46,7 @@ export function usePipelinePolling({
           `/api/pipeline/status?runId=${encodeURIComponent(activeRunId)}`,
           { cache: "no-store" }
         );
+        if (await handleSuspendedResponse(res)) return;
         if (!res.ok || cancelled) return;
         const data = await res.json();
         const run: PipelineRunDTO | null = data.run ?? null;
@@ -87,10 +95,18 @@ export function usePipelinePolling({
     setPipelineProgressText("Připravuji aktualizaci…");
     try {
       const res = await fetch("/api/pipeline/run", { method: "POST" });
-      const data = await res.json();
+      if (await handleSuspendedResponse(res)) return;
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setPipelineStage(null);
         setPipelineProgressText(null);
+        if (res.status === 429 && typeof data.retryAfterMinutes === "number") {
+          onCooldownHit?.({
+            retryAfterMinutes: data.retryAfterMinutes,
+            nextAvailableAt: data.nextAvailableAt ?? null,
+            lastRunAt: data.lastRunAt ?? null,
+          });
+        }
         setPipelineBanner(data.error ?? "Aktualizace se nezdařila.");
         return;
       }
@@ -104,7 +120,7 @@ export function usePipelinePolling({
       setPipelineProgressText(null);
       setPipelineBanner("Chyba spojení při spouštění aktualizace.");
     }
-  }, [pipelineRunning]);
+  }, [pipelineRunning, onCooldownHit]);
 
   const dismissBanner = useCallback(() => {
     setPipelineBanner(null);

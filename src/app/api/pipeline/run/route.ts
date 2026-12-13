@@ -1,21 +1,60 @@
 import { NextResponse } from "next/server";
-import { requireSessionUser } from "@/lib/auth";
-import { startNewsPipelineAsync } from "@/lib/pipeline";
+import { desc, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { pipelineRuns } from "@/db/schema";
+import { requireApiUser } from "@/lib/auth";
+import {
+  cleanupStaleRunningRuns,
+  startNewsPipelineAsync,
+} from "@/lib/pipeline";
+import { getManualRefreshQuota } from "@/lib/refresh-quota";
 
 export const dynamic = "force-dynamic";
 
 export async function POST() {
-  const user = await requireSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const authResult = await requireApiUser({ requireManualRefresh: true });
+  if (authResult.errorResponse) return authResult.errorResponse;
+  const { user } = authResult;
 
   try {
+    await cleanupStaleRunningRuns();
+
+    // If a pipeline run is already actively RUNNING, return its runId (no duplicate run)
+    const [activeRun] = await db
+      .select({ id: pipelineRuns.id })
+      .from(pipelineRuns)
+      .where(eq(pipelineRuns.status, "RUNNING"))
+      .orderBy(desc(pipelineRuns.startedAt))
+      .limit(1);
+
+    if (activeRun) {
+      return NextResponse.json(
+        { runId: activeRun.id, status: "ALREADY_RUNNING" },
+        { status: 202 }
+      );
+    }
+
+    // Enforce global cooldown for non-ADMIN users with canManualRefresh
+    const quota = await getManualRefreshQuota(user);
+    if (quota.inCooldown) {
+      return NextResponse.json(
+        {
+          error: `Zprávy byly nedávno aktualizovány. Další ruční aktualizace bude možná za ${quota.retryAfterMinutes} min.`,
+          retryAfterMinutes: quota.retryAfterMinutes,
+          nextAvailableAt: quota.nextAvailableAt,
+          lastRunAt: quota.lastRunAt,
+        },
+        { status: 429 }
+      );
+    }
+
     const result = await startNewsPipelineAsync("manual");
     return NextResponse.json(result, { status: 202 });
   } catch (error) {
     const message =
-      error instanceof Error ? error.message : "Spuštění pipeline se nezdařilo.";
+      error instanceof Error
+        ? error.message
+        : "Spuštění pipeline se nezdařilo.";
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

@@ -1,32 +1,36 @@
 import { NextResponse } from "next/server";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import {
   articles,
   storyClusters,
   triageFeedback,
-  userArticleStates,
+  type FeedbackClusterSourceSnapshot,
 } from "@/db/schema";
-import { requireSessionUser } from "@/lib/auth";
+import { requireApiUser } from "@/lib/auth";
 import { restoreJunkArticle } from "@/lib/pipeline";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 const feedbackSchema = z.object({
-  verdict: z.enum(["FALSE_POSITIVE", "FALSE_NEGATIVE"]),
+  verdict: z.enum([
+    "FALSE_POSITIVE",
+    "FALSE_NEGATIVE",
+    "CLUSTERING",
+    "REWRITE_QUALITY",
+  ]),
   clusterId: z.string().min(1).optional(),
   articleId: z.string().min(1).optional(),
   userNote: z.string().max(1000).optional(),
-  restore: z.boolean().optional(),
+  restore: z.boolean().optional().default(false),
 });
 
 export async function POST(request: Request) {
-  const user = await requireSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const authResult = await requireApiUser({ requireAdmin: true });
+  if (authResult.errorResponse) return authResult.errorResponse;
+  const { user } = authResult;
 
   try {
     const body = await request.json();
@@ -41,7 +45,11 @@ export async function POST(request: Request) {
     const { verdict, clusterId, articleId, userNote, restore } = parsed.data;
     const trimmedNote = userNote?.trim() || null;
 
-    if (verdict === "FALSE_POSITIVE") {
+    if (
+      verdict === "FALSE_POSITIVE" ||
+      verdict === "CLUSTERING" ||
+      verdict === "REWRITE_QUALITY"
+    ) {
       if (!clusterId) {
         return NextResponse.json(
           { error: "Chybí clusterId." },
@@ -62,53 +70,63 @@ export async function POST(request: Request) {
         );
       }
 
-      // Find best article or highest-priority article in cluster for eval log context
       const clusterArticles = await db
         .select()
         .from(articles)
-        .where(eq(articles.clusterId, clusterId))
-        .orderBy(desc(articles.sourcePriority));
+        .where(
+          and(
+            eq(articles.clusterId, clusterId),
+            eq(articles.status, "PUBLISHED")
+          )
+        )
+        .orderBy(desc(articles.sourcePriority), desc(articles.publishedAt));
 
       const refArticle =
         clusterArticles.find((a) => a.id === cluster.bestArticleId) ??
         clusterArticles[0] ??
         null;
 
-      await db.insert(triageFeedback).values({
-        userId: user.id,
-        articleId: refArticle?.id ?? null,
-        clusterId: cluster.id,
-        verdict: "FALSE_POSITIVE",
-        userNote: trimmedNote,
-        sourceId: refArticle?.sourceId ?? "unknown",
-        sourceName: refArticle?.sourceName ?? "Neznámý zdroj",
-        originalTitle: refArticle?.originalTitle ?? cluster.headlineCs,
-        rssSnippet: refArticle?.rssSnippet ?? cluster.perexCs,
-        aiCategory: cluster.category,
-        aiRejectionReason: null,
-      });
+      const clusterSources: FeedbackClusterSourceSnapshot[] =
+        clusterArticles.map((a) => ({
+          sourceId: a.sourceId,
+          sourceName: a.sourceName,
+          originalTitle: a.originalTitle,
+          url: a.url,
+        }));
 
-      // Mark as READ for current user so it disappears immediately from their feed
-      await db
-        .insert(userArticleStates)
+      const includeClusterContext =
+        verdict === "CLUSTERING" || verdict === "REWRITE_QUALITY";
+
+      const [inserted] = await db
+        .insert(triageFeedback)
         .values({
           userId: user.id,
+          articleId: refArticle?.id ?? null,
           clusterId: cluster.id,
-          status: "READ",
-          readAt: new Date(),
+          verdict,
+          userNote: trimmedNote,
+          sourceId: refArticle?.sourceId ?? "unknown",
+          sourceName: refArticle?.sourceName ?? "Neznámý zdroj",
+          originalTitle: refArticle?.originalTitle ?? cluster.headlineCs,
+          rssSnippet: refArticle?.rssSnippet ?? cluster.perexCs,
+          aiCategory: cluster.category,
+          aiRejectionReason: null,
+          clusterHeadlineCs: includeClusterContext ? cluster.headlineCs : null,
+          clusterPerexCs: includeClusterContext ? cluster.perexCs : null,
+          clusterSourcesJson: includeClusterContext ? clusterSources : null,
         })
-        .onConflictDoUpdate({
-          target: [userArticleStates.userId, userArticleStates.clusterId],
-          set: {
-            status: "READ",
-            readAt: new Date(),
-          },
-        });
+        .returning({ id: triageFeedback.id });
 
-      return NextResponse.json({ ok: true, verdict, clusterId: cluster.id });
+      // IMPORTANT: Submitting feedback NEVER dismisses, hides, or marks the cluster as READ.
+      return NextResponse.json({
+        ok: true,
+        id: inserted.id,
+        verdict,
+        clusterId: cluster.id,
+      });
     }
 
-    // FALSE_NEGATIVE (from Hidden Junk folder)
+    // FALSE_NEGATIVE (from Hidden Junk folder, ADMIN only)
     if (!articleId) {
       return NextResponse.json(
         { error: "Chybí articleId." },
@@ -129,19 +147,25 @@ export async function POST(request: Request) {
       );
     }
 
-    await db.insert(triageFeedback).values({
-      userId: user.id,
-      articleId: article.id,
-      clusterId: article.clusterId,
-      verdict: "FALSE_NEGATIVE",
-      userNote: trimmedNote,
-      sourceId: article.sourceId,
-      sourceName: article.sourceName,
-      originalTitle: article.originalTitle,
-      rssSnippet: article.rssSnippet ?? null,
-      aiCategory: null,
-      aiRejectionReason: article.rejectionReason ?? null,
-    });
+    const [inserted] = await db
+      .insert(triageFeedback)
+      .values({
+        userId: user.id,
+        articleId: article.id,
+        clusterId: article.clusterId,
+        verdict: "FALSE_NEGATIVE",
+        userNote: trimmedNote,
+        sourceId: article.sourceId,
+        sourceName: article.sourceName,
+        originalTitle: article.originalTitle,
+        rssSnippet: article.rssSnippet ?? null,
+        aiCategory: null,
+        aiRejectionReason: article.rejectionReason ?? null,
+        clusterHeadlineCs: null,
+        clusterPerexCs: null,
+        clusterSourcesJson: null,
+      })
+      .returning({ id: triageFeedback.id });
 
     let restoredClusterId: string | null = null;
     if (restore) {
@@ -151,6 +175,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       ok: true,
+      id: inserted.id,
       verdict,
       articleId: article.id,
       restored: Boolean(restore),

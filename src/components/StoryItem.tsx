@@ -2,13 +2,7 @@
 
 import { forwardRef, useMemo, useState, type FormEvent } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import {
-  ArrowUpRight,
-  Check,
-  Eye,
-  RotateCcw,
-  ThumbsDown,
-} from "lucide-react";
+import { ArrowUpRight, Check, Eye, Flag, RotateCcw } from "lucide-react";
 import {
   formatClusterDateLabelCs,
   formatExactTimeCs,
@@ -23,9 +17,24 @@ import type {
 } from "@/types/news";
 import { SaveToListPopover } from "./SaveToListPopover";
 
+export type FeedCardFeedbackVerdict =
+  | "FALSE_POSITIVE"
+  | "CLUSTERING"
+  | "REWRITE_QUALITY";
+
+const FEEDBACK_OPTIONS: Array<{
+  verdict: FeedCardFeedbackVerdict;
+  label: string;
+}> = [
+  { verdict: "FALSE_POSITIVE", label: "Balast" },
+  { verdict: "CLUSTERING", label: "Slučování" },
+  { verdict: "REWRITE_QUALITY", label: "Textace / Rubrika" },
+];
+
 interface StoryItemProps {
   story: StoryClusterDTO;
   lists: UserListDTO[];
+  isAdmin: boolean;
   isActive?: boolean;
   isDismissing?: boolean;
   savePopoverOpen?: boolean;
@@ -41,7 +50,11 @@ interface StoryItemProps {
     currentlySaved: boolean
   ) => Promise<void>;
   onCreateListAndAdd: (clusterId: string, name: string) => Promise<void>;
-  onMarkJunkFeedback: (clusterId: string, userNote: string) => Promise<void>;
+  onSubmitFeedback: (
+    clusterId: string,
+    verdict: FeedCardFeedbackVerdict,
+    userNote: string
+  ) => Promise<void>;
 }
 
 interface GroupedSource {
@@ -57,6 +70,7 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
     {
       story,
       lists,
+      isAdmin,
       isActive = false,
       isDismissing = false,
       savePopoverOpen,
@@ -65,15 +79,17 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
       onChangeState,
       onToggleList,
       onCreateListAndAdd,
-      onMarkJunkFeedback,
+      onSubmitFeedback,
     },
     ref
   ) {
     const [busyAction, setBusyAction] = useState(false);
     const [imgFailed, setImgFailed] = useState(false);
-    const [junkPopoverOpen, setJunkPopoverOpen] = useState(false);
-    const [junkNote, setJunkNote] = useState("");
-    const [submittingJunk, setSubmittingJunk] = useState(false);
+    const [feedbackOpen, setFeedbackOpen] = useState(false);
+    const [feedbackVerdict, setFeedbackVerdict] =
+      useState<FeedCardFeedbackVerdict>("FALSE_POSITIVE");
+    const [feedbackNote, setFeedbackNote] = useState("");
+    const [submittingFeedback, setSubmittingFeedback] = useState(false);
 
     const isLocalPraha = story.category === "Praha 6 & Praha";
     const isSeen = story.stateStatus === "SEEN";
@@ -136,16 +152,16 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
       }
     }
 
-    async function handleJunkSubmit(e: FormEvent) {
+    async function handleFeedbackSubmit(e: FormEvent) {
       e.preventDefault();
-      if (submittingJunk) return;
-      setSubmittingJunk(true);
+      if (submittingFeedback) return;
+      setSubmittingFeedback(true);
       try {
-        await onMarkJunkFeedback(story.id, junkNote.trim());
-        setJunkNote("");
-        setJunkPopoverOpen(false);
+        await onSubmitFeedback(story.id, feedbackVerdict, feedbackNote.trim());
+        setFeedbackNote("");
+        setFeedbackOpen(false);
       } finally {
-        setSubmittingJunk(false);
+        setSubmittingFeedback(false);
       }
     }
 
@@ -164,14 +180,12 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
           isActive
             ? "border-l-2 border-l-[var(--accent)] pl-3 sm:pl-4"
             : "border-l-2 border-l-transparent"
-        } ${
-          isSeen
-            ? "opacity-55 hover:opacity-85"
-            : ""
-        } ${isDismissing ? "story-row-leaving max-h-0" : "max-h-[1000px]"}`}
+        } ${isSeen ? "opacity-55 hover:opacity-85" : ""} ${
+          isDismissing ? "story-row-leaving max-h-0" : "max-h-[1000px]"
+        }`}
       >
         <div className="flex items-start gap-4 sm:gap-5">
-          {/* Optional left-side editorial thumbnail (auto-collapses cleanly on error) */}
+          {/* Optional left-side editorial thumbnail */}
           {showImage && (
             <a
               href={bestArticle?.url ?? "#"}
@@ -376,7 +390,7 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
                   }`}
                 >
                   <Eye className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  <span>{isSeen ? "Viděno" : "Viděno"}</span>
+                  <span>Viděno</span>
                   {isSeen && (
                     <span
                       className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
@@ -396,60 +410,113 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
                 onCreateAndAdd={onCreateListAndAdd}
               />
 
-              {/* Zero-cost eval feedback: "Balast" (FALSE_POSITIVE) */}
-              {!isRead && (
+              {/* Admin-only non-destructive Feedback Popover */}
+              {isAdmin && (
                 <Popover.Root
-                  open={junkPopoverOpen}
-                  onOpenChange={setJunkPopoverOpen}
+                  open={feedbackOpen}
+                  onOpenChange={(nextOpen) => {
+                    setFeedbackOpen(nextOpen);
+                    if (nextOpen) {
+                      setFeedbackNote("");
+                    }
+                  }}
                 >
                   <Popover.Trigger asChild>
                     <button
                       type="button"
-                      title="Označit jako nerelevantní balast pro budoucí ladění filtru"
-                      className="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                      title={
+                        story.hasFeedback
+                          ? "Feedback uložen — kliknutím můžete přidat další poznámku"
+                          : "Odeslat admin feedback k filtru, slučování nebo textaci"
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-xs transition-colors ${
+                        story.hasFeedback
+                          ? "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                          : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
                     >
-                      <ThumbsDown className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      <span>Balast</span>
+                      <Flag
+                        className={`h-3.5 w-3.5 ${story.hasFeedback ? "text-[var(--accent)]" : ""}`}
+                        strokeWidth={1.75}
+                      />
+                      <span>Feedback</span>
+                      {story.hasFeedback && (
+                        <span
+                          className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+                          aria-hidden="true"
+                        />
+                      )}
                     </button>
                   </Popover.Trigger>
                   <Popover.Portal>
                     <Popover.Content
                       align="start"
                       sideOffset={6}
-                      className="z-50 w-72 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 text-[var(--text-primary)]"
+                      className="z-50 w-80 max-w-[calc(100vw-2rem)] rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 text-[var(--text-primary)]"
                     >
                       <p className="font-meta text-[var(--text-primary)]">
-                        Označit jako nerelevantní
+                        Admin feedback k tématu
                       </p>
                       <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                        Zaznamená se pro budoucí zpřesnění filtru a skryje se z
-                        feedu.
+                        Zaznamená se pro ladění promptů. Karta zůstane ve feedu
+                        beze změny.
                       </p>
-                      <form onSubmit={handleJunkSubmit} className="mt-2.5">
+
+                      <form
+                        onSubmit={handleFeedbackSubmit}
+                        className="mt-3 space-y-2.5"
+                      >
+                        <div
+                          role="radiogroup"
+                          aria-label="Typ problému"
+                          className="grid grid-cols-3 gap-1"
+                        >
+                          {FEEDBACK_OPTIONS.map((opt) => {
+                            const selected = feedbackVerdict === opt.verdict;
+                            return (
+                              <button
+                                key={opt.verdict}
+                                type="button"
+                                role="radio"
+                                aria-checked={selected}
+                                onClick={() => setFeedbackVerdict(opt.verdict)}
+                                className={`rounded-sm border px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                                  selected
+                                    ? "border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--bg-canvas)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
                         <textarea
                           rows={3}
-                          value={junkNote}
-                          onChange={(e) => setJunkNote(e.target.value)}
-                          placeholder="Volitelný důvod pro budoucí úpravu promptu…"
+                          value={feedbackNote}
+                          onChange={(e) => setFeedbackNote(e.target.value)}
+                          placeholder="Co přesně je špatně? (volitelné)"
                           maxLength={500}
                           className="w-full resize-none rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
                         />
-                        <div className="mt-2 flex items-center justify-end gap-2">
+
+                        <div className="flex items-center justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => setJunkPopoverOpen(false)}
+                            onClick={() => setFeedbackOpen(false)}
                             className="rounded-sm px-2 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                           >
                             Zrušit
                           </button>
                           <button
                             type="submit"
-                            disabled={submittingJunk}
-                            className="rounded-sm border border-[var(--accent)] bg-[var(--accent)] px-2.5 py-1 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                            disabled={submittingFeedback}
+                            className="rounded-sm border border-[var(--text-primary)] bg-[var(--text-primary)] px-2.5 py-1 text-xs font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-50"
                           >
-                            {submittingJunk
+                            {submittingFeedback
                               ? "Ukládám…"
-                              : "Potvrdit a skrýt"}
+                              : "Uložit feedback"}
                           </button>
                         </div>
                       </form>

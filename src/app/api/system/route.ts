@@ -7,7 +7,7 @@ import {
   sourceHealth,
   triageFeedback,
 } from "@/db/schema";
-import { requireSessionUser } from "@/lib/auth";
+import { requireApiUser } from "@/lib/auth";
 import {
   RETRY_POLICY_SUMMARY,
   getModelConfig,
@@ -26,10 +26,10 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const user = await requireSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const authResult = await requireApiUser({ requireSystem: true });
+  if (authResult.errorResponse) return authResult.errorResponse;
+  const { user } = authResult;
+  const isAdmin = user.role === "ADMIN";
 
   try {
     const now = Date.now();
@@ -53,11 +53,13 @@ export async function GET() {
         .from(pipelineRuns)
         .orderBy(desc(pipelineRuns.startedAt))
         .limit(30),
-      db
-        .select()
-        .from(triageFeedback)
-        .orderBy(desc(triageFeedback.createdAt))
-        .limit(50),
+      isAdmin
+        ? db
+            .select()
+            .from(triageFeedback)
+            .orderBy(desc(triageFeedback.createdAt))
+            .limit(100)
+        : Promise.resolve([]),
       db
         .select({
           total: sql<number>`count(*)::int`,
@@ -178,6 +180,7 @@ export async function GET() {
         : 100;
 
     return NextResponse.json({
+      isAdmin,
       summary: {
         articlesTotal: articleStats.total,
         articles24h: articleStats.last24h,

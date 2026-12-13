@@ -6,22 +6,24 @@ import {
   pipelineRuns,
   sourceHealth,
   storyClusters,
+  triageFeedback,
   userArticleStates,
   userListItems,
   userLists,
   type UserArticleStateStatus,
 } from "@/db/schema";
-import { requireSessionUser } from "@/lib/auth";
+import { requireApiUser } from "@/lib/auth";
 import { cleanupStaleRunningRuns } from "@/lib/pipeline";
+import { getManualRefreshQuota } from "@/lib/refresh-quota";
 import { loadSourcesConfig } from "@/lib/sources";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  const user = await requireSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const authResult = await requireApiUser();
+  if (authResult.errorResponse) return authResult.errorResponse;
+  const { user } = authResult;
+  const isAdmin = user.role === "ADMIN";
 
   const { searchParams } = new URL(request.url);
   const view = searchParams.get("view") ?? "unread";
@@ -168,6 +170,19 @@ export async function GET(request: Request) {
             )
         : [];
 
+    const feedbackClusterRows =
+      isAdmin && clusterIds.length > 0
+        ? await db
+            .select({ clusterId: triageFeedback.clusterId })
+            .from(triageFeedback)
+            .where(inArray(triageFeedback.clusterId, clusterIds))
+        : [];
+    const feedbackClusterSet = new Set(
+      feedbackClusterRows
+        .map((r) => r.clusterId)
+        .filter((id): id is string => Boolean(id))
+    );
+
     const articlesByCluster = new Map<string, typeof clusterArticles>();
     for (const art of clusterArticles) {
       if (!art.clusterId) continue;
@@ -210,11 +225,15 @@ export async function GET(request: Request) {
         readAt: row.readAt,
         articles: sortedArts,
         listIds: listsByCluster.get(row.id) ?? [],
+        ...(isAdmin ? { hasFeedback: feedbackClusterSet.has(row.id) } : {}),
       };
     });
 
     await cleanupStaleRunningRuns();
-    const activeSources = await loadSourcesConfig();
+    const [activeSources, refreshQuota] = await Promise.all([
+      loadSourcesConfig(),
+      getManualRefreshQuota(user),
+    ]);
     const activeSourceIds = activeSources.map((s) => s.id);
 
     const [
@@ -303,6 +322,8 @@ export async function GET(request: Request) {
         .limit(1),
     ]);
 
+    const canViewSystem = isAdmin || user.canViewSystem;
+
     return NextResponse.json({
       stories,
       hasMore,
@@ -311,9 +332,18 @@ export async function GET(request: Request) {
         seen: seenCountRow[0]?.count ?? 0,
         read: readCountRow[0]?.count ?? 0,
         junk: junkCountRow[0]?.count ?? 0,
-        brokenSources: brokenSourcesRow[0]?.count ?? 0,
+        brokenSources: canViewSystem ? brokenSourcesRow[0]?.count ?? 0 : 0,
       },
       lastRun: lastRunRow[0] ?? null,
+      refreshQuota,
+      currentUser: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        canManualRefresh: user.canManualRefresh,
+        canViewSystem: user.canViewSystem,
+      },
     });
   } catch (error) {
     console.error("[api/stories] GET failed:", error);

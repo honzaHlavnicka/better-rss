@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireSessionUser } from "@/lib/auth";
+import { requireApiUser } from "@/lib/auth";
 import { restoreJunkArticle } from "@/lib/pipeline";
 
 export const dynamic = "force-dynamic";
@@ -9,10 +9,8 @@ export async function POST(
   _request: Request,
   context: { params: Promise<{ articleId: string }> }
 ) {
-  const user = await requireSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const authResult = await requireApiUser({ requireAdmin: true });
+  if (authResult.errorResponse) return authResult.errorResponse;
 
   const { articleId } = await context.params;
 

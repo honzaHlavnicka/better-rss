@@ -4,21 +4,26 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { users, userLists } from "@/db/schema";
+import { getAppSettings } from "@/lib/settings";
+
+export const dynamic = "force-dynamic";
 
 const registerSchema = z.object({
   email: z.string().email("Neplatný formát e-mailu"),
+  name: z.string().trim().max(80, "Jméno je příliš dlouhé").optional(),
   password: z.string().min(8, "Heslo musí mít alespoň 8 znaků"),
 });
 
 export async function POST(request: Request) {
-  if (process.env.ALLOW_REGISTRATION !== "true") {
-    return NextResponse.json(
-      { error: "Registrace nových účtů je na tomto serveru vypnutá." },
-      { status: 403 }
-    );
-  }
-
   try {
+    const settings = await getAppSettings();
+    if (!settings.registrationEnabled) {
+      return NextResponse.json(
+        { error: "Veřejná registrace nových účtů je aktuálně vypnutá." },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
     const parsed = registerSchema.safeParse(body);
     if (!parsed.success) {
@@ -29,6 +34,8 @@ export async function POST(request: Request) {
     }
 
     const email = parsed.data.email.trim().toLowerCase();
+    const name = parsed.data.name?.trim() || null;
+
     const existing = await db
       .select({ id: users.id })
       .from(users)
@@ -45,8 +52,21 @@ export async function POST(request: Request) {
     const passwordHash = await bcrypt.hash(parsed.data.password, 12);
     const [created] = await db
       .insert(users)
-      .values({ email, passwordHash })
-      .returning({ id: users.id, email: users.email });
+      .values({
+        email,
+        name,
+        passwordHash,
+        role: "USER",
+        isSuspended: false,
+        canManualRefresh: false,
+        canViewSystem: false,
+      })
+      .returning({
+        id: users.id,
+        email: users.email,
+        name: users.name,
+        role: users.role,
+      });
 
     await db.insert(userLists).values({
       userId: created.id,

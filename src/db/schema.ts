@@ -4,6 +4,7 @@ import {
   text,
   integer,
   real,
+  boolean,
   timestamp,
   primaryKey,
   index,
@@ -13,6 +14,8 @@ import {
 import { STORY_CATEGORIES, type StoryCategory } from "@/lib/constants";
 
 export { STORY_CATEGORIES, type StoryCategory };
+
+export const userRoleEnum = pgEnum("user_role", ["ADMIN", "USER"]);
 
 export const articleStatusEnum = pgEnum("article_status", [
   "PUBLISHED",
@@ -28,18 +31,48 @@ export const userArticleStateStatusEnum = pgEnum("user_article_state_status", [
 export const triageFeedbackVerdictEnum = pgEnum("triage_feedback_verdict", [
   "FALSE_POSITIVE",
   "FALSE_NEGATIVE",
+  "CLUSTERING",
+  "REWRITE_QUALITY",
 ]);
 
+export type UserRole = "ADMIN" | "USER";
 export type UserArticleStateStatus = "UNREAD" | "SEEN" | "READ";
-export type TriageFeedbackVerdict = "FALSE_POSITIVE" | "FALSE_NEGATIVE";
+export type TriageFeedbackVerdict =
+  | "FALSE_POSITIVE"
+  | "FALSE_NEGATIVE"
+  | "CLUSTERING"
+  | "REWRITE_QUALITY";
+
+export interface FeedbackClusterSourceSnapshot {
+  sourceId: string;
+  sourceName: string;
+  originalTitle: string;
+  url: string;
+}
 
 export const users = pgTable("users", {
   id: text("id")
     .primaryKey()
     .$defaultFn(() => crypto.randomUUID()),
   email: text("email").notNull().unique(),
+  name: text("name"),
   passwordHash: text("password_hash").notNull(),
+  role: userRoleEnum("role").notNull().default("USER"),
+  isSuspended: boolean("is_suspended").notNull().default(false),
+  canManualRefresh: boolean("can_manual_refresh").notNull().default(false),
+  canViewSystem: boolean("can_view_system").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+export const appSettings = pgTable("app_settings", {
+  id: integer("id").primaryKey().default(1),
+  registrationEnabled: boolean("registration_enabled").notNull().default(false),
+  userRefreshCooldownMinutes: integer("user_refresh_cooldown_minutes")
+    .notNull()
+    .default(90),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
 });
@@ -195,6 +228,11 @@ export const triageFeedback = pgTable(
     rssSnippet: text("rss_snippet"),
     aiCategory: text("ai_category"),
     aiRejectionReason: text("ai_rejection_reason"),
+    clusterHeadlineCs: text("cluster_headline_cs"),
+    clusterPerexCs: text("cluster_perex_cs"),
+    clusterSourcesJson: jsonb("cluster_sources_json").$type<
+      FeedbackClusterSourceSnapshot[] | null
+    >(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -289,6 +327,7 @@ export const pipelineRuns = pgTable(
 );
 
 export type User = typeof users.$inferSelect;
+export type AppSettings = typeof appSettings.$inferSelect;
 export type StoryCluster = typeof storyClusters.$inferSelect;
 export type Article = typeof articles.$inferSelect;
 export type UserArticleState = typeof userArticleStates.$inferSelect;

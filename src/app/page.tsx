@@ -1,14 +1,18 @@
 import { redirect } from "next/navigation";
-import { auth } from "@/lib/auth";
+import { getFreshSessionUser } from "@/lib/auth";
+import { ForceSuspendedSignOut } from "@/components/ForceSuspendedSignOut";
 import { NewsAggregatorApp } from "@/components/NewsAggregatorApp";
 
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
-  const session = await auth();
-  if (!session?.user?.email) {
+  const fresh = await getFreshSessionUser();
+  if (fresh.status === "unauthenticated") {
     redirect("/login");
   }
+  if (fresh.status === "suspended") {
+    return <ForceSuspendedSignOut />;
+  }
 
-  return <NewsAggregatorApp userEmail={session.user.email} />;
+  return <NewsAggregatorApp initialUser={fresh.user} />;
 }

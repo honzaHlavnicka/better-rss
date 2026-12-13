@@ -4,29 +4,47 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, ChevronDown, X } from "lucide-react";
 import { useFeedKeyboardShortcuts } from "@/hooks/useFeedKeyboardShortcuts";
 import { usePipelinePolling } from "@/hooks/usePipelinePolling";
+import { handleSuspendedResponse } from "@/lib/client-auth";
 import type {
   ArticleStateStatus,
+  CurrentUserDTO,
   FeedViewMode,
   JunkArticleDTO,
+  ManualRefreshQuotaDTO,
   PipelineRunDTO,
   StoryClusterDTO,
   UserListDTO,
 } from "@/types/news";
+import { ChangePasswordDialog } from "./ChangePasswordDialog";
 import { CategoryFilterBar } from "./feed/CategoryFilterBar";
 import { FeedHeader } from "./feed/FeedHeader";
 import { FeedSidebar, type FeedCounts } from "./feed/FeedSidebar";
 import { JunkView } from "./JunkView";
 import { KeyboardShortcutsDialog } from "./KeyboardShortcutsDialog";
 import { ListsManagerDialog } from "./ListsManagerDialog";
-import { StoryItem } from "./StoryItem";
+import { StoryItem, type FeedCardFeedbackVerdict } from "./StoryItem";
 
 interface NewsAggregatorAppProps {
-  userEmail: string;
+  initialUser: CurrentUserDTO;
 }
 
 const PAGE_SIZE = 60;
 
-export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
+export function NewsAggregatorApp({ initialUser }: NewsAggregatorAppProps) {
+  const [currentUser, setCurrentUser] = useState<CurrentUserDTO>(initialUser);
+  const [refreshQuota, setRefreshQuota] =
+    useState<ManualRefreshQuotaDTO | null>({
+      canRefresh:
+        initialUser.role === "ADMIN" || initialUser.canManualRefresh,
+      isAdmin: initialUser.role === "ADMIN",
+      inCooldown: false,
+      cooldownMinutes: 90,
+      lastRunAt: null,
+      minutesSinceLastRun: null,
+      retryAfterMinutes: 0,
+      nextAvailableAt: null,
+    });
+
   const [view, setView] = useState<FeedViewMode>("unread");
   const [activeListId, setActiveListId] = useState<string | null>(null);
   const [category, setCategory] = useState<string>("Vše");
@@ -68,10 +86,13 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [listsDialogOpen, setListsDialogOpen] = useState(false);
+  const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
+
+  const isAdmin = currentUser.role === "ADMIN";
 
   // Debounce search query
   useEffect(() => {
@@ -87,6 +108,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
 
   const fetchLists = useCallback(async () => {
     const res = await fetch("/api/lists", { cache: "no-store" });
+    if (await handleSuspendedResponse(res)) return;
     if (res.ok) {
       const data = await res.json();
       setLists(data.lists ?? []);
@@ -107,7 +129,6 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
     [view, activeListId, category, debouncedQuery]
   );
 
-  // Ref to avoid circular dependency between fetchContent and usePipelinePolling
   const resumeIfRunningRef = useRef<(run: PipelineRunDTO | null) => void>(
     () => {}
   );
@@ -123,6 +144,12 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
           fetch(`/api/junk?${params.toString()}`, { cache: "no-store" }),
           fetch(`/api/stories?view=unread&limit=1`, { cache: "no-store" }),
         ]);
+        if (
+          (await handleSuspendedResponse(junkRes)) ||
+          (await handleSuspendedResponse(metaRes))
+        ) {
+          return;
+        }
         if (junkRes.ok) {
           const data = await junkRes.json();
           setJunkItems(data.items ?? []);
@@ -130,6 +157,8 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
         if (metaRes.ok) {
           const meta = await metaRes.json();
           if (meta.counts) setCounts(meta.counts);
+          if (meta.refreshQuota) setRefreshQuota(meta.refreshQuota);
+          if (meta.currentUser) setCurrentUser(meta.currentUser);
           if (meta.lastRun) {
             setLastRun(meta.lastRun);
             resumeIfRunningRef.current(meta.lastRun);
@@ -140,11 +169,14 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
         const res = await fetch(`/api/stories?${params.toString()}`, {
           cache: "no-store",
         });
+        if (await handleSuspendedResponse(res)) return;
         if (res.ok) {
           const data = await res.json();
           setStories(data.stories ?? []);
           setHasMore(Boolean(data.hasMore));
           if (data.counts) setCounts(data.counts);
+          if (data.refreshQuota) setRefreshQuota(data.refreshQuota);
+          if (data.currentUser) setCurrentUser(data.currentUser);
           if (data.lastRun) {
             setLastRun(data.lastRun);
             resumeIfRunningRef.current(data.lastRun);
@@ -155,6 +187,27 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
       setLoading(false);
     }
   }, [view, debouncedQuery, buildStoriesParams]);
+
+  const handleCooldownHit = useCallback(
+    (info: {
+      retryAfterMinutes: number;
+      nextAvailableAt: string | null;
+      lastRunAt: string | null;
+    }) => {
+      setRefreshQuota((prev) =>
+        prev
+          ? {
+              ...prev,
+              inCooldown: true,
+              retryAfterMinutes: info.retryAfterMinutes,
+              nextAvailableAt: info.nextAvailableAt,
+              lastRunAt: info.lastRunAt,
+            }
+          : prev
+      );
+    },
+    []
+  );
 
   const {
     pipelineRunning,
@@ -167,6 +220,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
   } = usePipelinePolling({
     onCompleted: fetchContent,
     onLastRunChange: setLastRun,
+    onCooldownHit: handleCooldownHit,
   });
 
   useEffect(() => {
@@ -189,6 +243,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
       const res = await fetch(`/api/stories?${params.toString()}`, {
         cache: "no-store",
       });
+      if (await handleSuspendedResponse(res)) return;
       if (!res.ok) return;
       const data = await res.json();
       const nextStories: StoryClusterDTO[] = data.stories ?? [];
@@ -224,6 +279,8 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: nextStatus }),
       });
+
+      if (await handleSuspendedResponse(res)) return;
 
       if (!res.ok) {
         setDismissingIds((prev) => {
@@ -305,6 +362,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
     setClearingSeen(true);
     try {
       const res = await fetch("/api/stories/clear-seen", { method: "POST" });
+      if (await handleSuspendedResponse(res)) return;
       if (!res.ok) return;
       const data = await res.json();
       const clearedSet = new Set<string>(data.clearedIds ?? []);
@@ -328,53 +386,36 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
     setUndoToast(null);
     if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
 
-    await fetch(`/api/stories/${clusterId}/read`, {
+    const res = await fetch(`/api/stories/${clusterId}/read`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: previousStatus }),
     });
+    if (await handleSuspendedResponse(res)) return;
     await fetchContent();
   }
 
-  async function handleMarkJunkFeedback(clusterId: string, userNote: string) {
-    const targetStory = stories.find((s) => s.id === clusterId);
-    const prevStatus: ArticleStateStatus = targetStory?.stateStatus ?? "UNREAD";
-    setDismissingIds((prev) => ({ ...prev, [clusterId]: true }));
-
+  // Non-destructive admin feedback: keeps card untouched in feed, marks subtle hasFeedback indicator
+  async function handleSubmitFeedback(
+    clusterId: string,
+    verdict: FeedCardFeedbackVerdict,
+    userNote: string
+  ) {
     const res = await fetch("/api/feedback", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        verdict: "FALSE_POSITIVE",
+        verdict,
         clusterId,
         userNote,
       }),
     });
+    if (await handleSuspendedResponse(res)) return;
+    if (!res.ok) return;
 
-    if (!res.ok) {
-      setDismissingIds((prev) => {
-        const copy = { ...prev };
-        delete copy[clusterId];
-        return copy;
-      });
-      return;
-    }
-
-    setCounts((prev) => ({
-      ...prev,
-      unread: Math.max(0, prev.unread - (prevStatus === "READ" ? 0 : 1)),
-      seen: Math.max(0, prev.seen - (prevStatus === "SEEN" ? 1 : 0)),
-      read: prev.read + (prevStatus === "READ" ? 0 : 1),
-    }));
-
-    setTimeout(() => {
-      setStories((prev) => prev.filter((s) => s.id !== clusterId));
-      setDismissingIds((prev) => {
-        const copy = { ...prev };
-        delete copy[clusterId];
-        return copy;
-      });
-    }, 250);
+    setStories((prev) =>
+      prev.map((s) => (s.id === clusterId ? { ...s, hasFeedback: true } : s))
+    );
   }
 
   async function handleUsefulFeedback(
@@ -392,6 +433,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
         restore,
       }),
     });
+    if (await handleSuspendedResponse(res)) return;
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error ?? "Uložení zpětné vazby se nezdařilo.");
@@ -416,6 +458,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ clusterId }),
     });
+    if (await handleSuspendedResponse(res)) return;
     if (!res.ok) return;
 
     setStories((prev) => {
@@ -450,6 +493,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name }),
     });
+    if (await handleSuspendedResponse(res)) return null;
     if (!res.ok) return null;
     const data = await res.json();
     if (data.list) {
@@ -471,6 +515,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name }),
     });
+    if (await handleSuspendedResponse(res)) return;
     if (!res.ok) return;
     setLists((prev) =>
       prev.map((l) => (l.id === listId ? { ...l, name } : l))
@@ -479,6 +524,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
 
   async function handleDeleteList(listId: string) {
     const res = await fetch(`/api/lists/${listId}`, { method: "DELETE" });
+    if (await handleSuspendedResponse(res)) return;
     if (!res.ok) return;
     setLists((prev) => prev.filter((l) => l.id !== listId));
     if (view === "list" && activeListId === listId) {
@@ -491,6 +537,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
     const res = await fetch(`/api/junk/${articleId}/restore`, {
       method: "POST",
     });
+    if (await handleSuspendedResponse(res)) return;
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error ?? "Obnovení článku se nezdařilo.");
@@ -525,7 +572,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
 
   const sidebarContent = (
     <FeedSidebar
-      userEmail={userEmail}
+      currentUser={currentUser}
       view={view}
       activeListId={activeListId}
       counts={counts}
@@ -535,6 +582,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
       onCloseMobileNav={() => setMobileNavOpen(false)}
       onOpenListsDialog={() => setListsDialogOpen(true)}
       onOpenShortcuts={() => setShortcutsOpen(true)}
+      onOpenChangePassword={() => setPasswordDialogOpen(true)}
     />
   );
 
@@ -554,6 +602,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
           pipelineRunning={pipelineRunning}
           pipelineStage={pipelineStage}
           pipelineProgressText={pipelineProgressText}
+          refreshQuota={refreshQuota}
           searchInput={searchInput}
           searchInputRef={searchInputRef}
           mobileNavOpen={mobileNavOpen}
@@ -586,7 +635,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
             </div>
           )}
 
-          {/* Pipeline Completion / Error Feedback Banner */}
+          {/* Pipeline Completion / Error / Cooldown Feedback Banner */}
           {!pipelineRunning && pipelineBanner && (
             <div className="mb-5 flex items-center justify-between gap-3 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
               <span>{pipelineBanner}</span>
@@ -632,6 +681,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
             <JunkView
               items={junkItems}
               loading={loading}
+              isAdmin={isAdmin}
               onRestore={handleRestoreJunk}
               onUsefulFeedback={handleUsefulFeedback}
             />
@@ -665,7 +715,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
                 {debouncedQuery
                   ? "Zkuste jiný výraz nebo přepněte rubriku na Vše."
                   : view === "unread"
-                    ? "Nové zprávy se stahují 5× denně (6:45, 11:30, 15:30, 19:30, 22:30), nebo klikněte na Aktualizovat."
+                    ? "Nové zprávy se stahují 5× denně (6:45, 11:30, 15:30, 19:30, 22:30)."
                     : "Ukládejte události tlačítkem Uložit přímo ve feedu."}
               </p>
             </div>
@@ -680,6 +730,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
                     }}
                     story={story}
                     lists={lists}
+                    isAdmin={isAdmin}
                     isActive={activeIndex === idx}
                     isDismissing={Boolean(dismissingIds[story.id])}
                     savePopoverOpen={openSaveClusterId === story.id}
@@ -690,7 +741,7 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
                     onChangeState={handleChangeState}
                     onToggleList={handleToggleList}
                     onCreateListAndAdd={handleCreateListAndAdd}
-                    onMarkJunkFeedback={handleMarkJunkFeedback}
+                    onSubmitFeedback={handleSubmitFeedback}
                   />
                 ))}
               </div>
@@ -753,6 +804,12 @@ export function NewsAggregatorApp({ userEmail }: NewsAggregatorAppProps) {
       <KeyboardShortcutsDialog
         open={shortcutsOpen}
         onOpenChange={setShortcutsOpen}
+      />
+
+      {/* Change Own Password Dialog */}
+      <ChangePasswordDialog
+        open={passwordDialogOpen}
+        onOpenChange={setPasswordDialogOpen}
       />
     </div>
   );

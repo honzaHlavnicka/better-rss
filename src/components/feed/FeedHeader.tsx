@@ -3,7 +3,7 @@
 import type { ReactNode, RefObject } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { CheckCheck, Menu, RefreshCw, Search, X } from "lucide-react";
-import type { FeedViewMode } from "@/types/news";
+import type { FeedViewMode, ManualRefreshQuotaDTO } from "@/types/news";
 import { ThemeToggle } from "../ThemeToggle";
 
 interface FeedHeaderProps {
@@ -13,6 +13,7 @@ interface FeedHeaderProps {
   pipelineRunning: boolean;
   pipelineStage: string | null;
   pipelineProgressText: string | null;
+  refreshQuota: ManualRefreshQuotaDTO | null;
   searchInput: string;
   searchInputRef: RefObject<HTMLInputElement | null>;
   mobileNavOpen: boolean;
@@ -30,6 +31,7 @@ export function FeedHeader({
   pipelineRunning,
   pipelineStage,
   pipelineProgressText,
+  refreshQuota,
   searchInput,
   searchInputRef,
   mobileNavOpen,
@@ -39,6 +41,18 @@ export function FeedHeader({
   onClearSeen,
   onManualRefresh,
 }: FeedHeaderProps) {
+  const showRefreshButton = Boolean(refreshQuota?.canRefresh);
+  const inCooldown = Boolean(
+    refreshQuota?.canRefresh &&
+      !refreshQuota.isAdmin &&
+      refreshQuota.inCooldown &&
+      !pipelineRunning
+  );
+
+  const cooldownTooltip = inCooldown && refreshQuota
+    ? `Aktualizováno před ${refreshQuota.minutesSinceLastRun ?? 0} min · další za ${refreshQuota.retryAfterMinutes} min`
+    : undefined;
+
   return (
     <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 backdrop-blur-xs">
       <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
@@ -110,7 +124,7 @@ export function FeedHeader({
           </div>
         </div>
 
-        {/* Right Controls: Clear Seen + Manual Async Refresh + Theme Toggle */}
+        {/* Right Controls: Clear Seen + Permission-gated Manual Refresh + Theme Toggle */}
         <div className="flex shrink-0 items-center gap-2">
           {view === "unread" && seenCount > 0 && (
             <button
@@ -125,24 +139,31 @@ export function FeedHeader({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onManualRefresh}
-            disabled={pipelineRunning}
-            title={
-              pipelineProgressText ||
-              "Okamžitě spustit stažení a AI zpracování zpráv na pozadí"
-            }
-            className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-70"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${pipelineRunning ? "animate-spin text-[var(--accent)]" : ""}`}
-              strokeWidth={1.75}
-            />
-            <span className="hidden sm:inline">
-              {pipelineRunning ? pipelineStage ?? "Aktualizuji…" : "Aktualizovat"}
-            </span>
-          </button>
+          {showRefreshButton && (
+            <button
+              type="button"
+              onClick={onManualRefresh}
+              disabled={pipelineRunning || inCooldown}
+              title={
+                cooldownTooltip ||
+                pipelineProgressText ||
+                "Okamžitě spustit stažení a AI zpracování zpráv na pozadí"
+              }
+              className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${pipelineRunning ? "animate-spin text-[var(--accent)]" : ""}`}
+                strokeWidth={1.75}
+              />
+              <span className="hidden sm:inline">
+                {pipelineRunning
+                  ? pipelineStage ?? "Aktualizuji…"
+                  : inCooldown && refreshQuota
+                    ? `Za ${refreshQuota.retryAfterMinutes} min`
+                    : "Aktualizovat"}
+              </span>
+            </button>
+          )}
 
           <ThemeToggle />
         </div>

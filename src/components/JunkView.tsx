@@ -9,6 +9,7 @@ import type { JunkArticleDTO } from "@/types/news";
 interface JunkViewProps {
   items: JunkArticleDTO[];
   loading: boolean;
+  isAdmin: boolean;
   onRestore: (articleId: string) => Promise<void>;
   onUsefulFeedback: (
     articleId: string,
@@ -20,13 +21,14 @@ interface JunkViewProps {
 export function JunkView({
   items,
   loading,
+  isAdmin,
   onRestore,
   onUsefulFeedback,
 }: JunkViewProps) {
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [openPopoverId, setOpenPopoverId] = useState<string | null>(null);
   const [note, setNote] = useState("");
-  const [restoreChecked, setRestoreChecked] = useState(true);
+  const [restoreChecked, setRestoreChecked] = useState(false);
   const [loggedIds, setLoggedIds] = useState<Record<string, boolean>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -54,7 +56,7 @@ export function JunkView({
         setLoggedIds((prev) => ({ ...prev, [articleId]: true }));
       }
       setNote("");
-      setRestoreChecked(true);
+      setRestoreChecked(false);
       setOpenPopoverId(null);
     } catch (err) {
       setErrorMsg(
@@ -148,117 +150,120 @@ export function JunkView({
                 {item.rejectionReason || "Vyřazeno automatickým filtrem."}
               </p>
 
-              <div className="mt-3.5 flex flex-wrap items-center gap-2">
-                <Popover.Root
-                  open={openPopoverId === item.id}
-                  onOpenChange={(nextOpen) => {
-                    setOpenPopoverId(nextOpen ? item.id : null);
-                    if (nextOpen) {
-                      setNote("");
-                      setRestoreChecked(true);
-                    }
-                  }}
-                >
-                  <Popover.Trigger asChild>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                    >
-                      <ThumbsUp className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      <span>
-                        {isLogged ? "Zapsáno do logu" : "To je užitečné"}
-                      </span>
-                    </button>
-                  </Popover.Trigger>
-                  <Popover.Portal>
-                    <Popover.Content
-                      align="start"
-                      sideOffset={6}
-                      className="z-50 w-72 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 text-[var(--text-primary)]"
-                    >
-                      <p className="font-meta text-[var(--text-primary)]">
-                        Mělo projít do feedu
-                      </p>
-                      <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                        Zaznamená se pro budoucí zpřesnění promptu.
-                      </p>
-                      <form
-                        onSubmit={(e) => handleUsefulSubmit(e, item.id)}
-                        className="mt-2.5 space-y-2.5"
+              {/* Admin-only actions; regular users see pure read-only list */}
+              {isAdmin && (
+                <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                  <Popover.Root
+                    open={openPopoverId === item.id}
+                    onOpenChange={(nextOpen) => {
+                      setOpenPopoverId(nextOpen ? item.id : null);
+                      if (nextOpen) {
+                        setNote("");
+                        setRestoreChecked(false);
+                      }
+                    }}
+                  >
+                    <Popover.Trigger asChild>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
                       >
-                        <textarea
-                          rows={3}
-                          value={note}
-                          onChange={(e) => setNote(e.target.value)}
-                          placeholder="Volitelný důvod, proč je článek důležitý…"
-                          maxLength={500}
-                          className="w-full resize-none rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
-                        />
-
-                        <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
-                          <span
-                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border ${
-                              restoreChecked
-                                ? "border-[var(--accent)] bg-[var(--accent)] text-white"
-                                : "border-[var(--border-strong)] bg-transparent"
-                            }`}
-                          >
-                            {restoreChecked && (
-                              <Check className="h-3 w-3" strokeWidth={2.2} />
-                            )}
-                          </span>
-                          <input
-                            type="checkbox"
-                            checked={restoreChecked}
-                            onChange={(e) =>
-                              setRestoreChecked(e.target.checked)
-                            }
-                            className="sr-only"
+                        <ThumbsUp className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        <span>
+                          {isLogged ? "Zapsáno do logu" : "To je užitečné"}
+                        </span>
+                      </button>
+                    </Popover.Trigger>
+                    <Popover.Portal>
+                      <Popover.Content
+                        align="start"
+                        sideOffset={6}
+                        className="z-50 w-72 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 text-[var(--text-primary)]"
+                      >
+                        <p className="font-meta text-[var(--text-primary)]">
+                          Mělo projít do feedu
+                        </p>
+                        <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                          Zaznamená se pro budoucí zpřesnění promptu.
+                        </p>
+                        <form
+                          onSubmit={(e) => handleUsefulSubmit(e, item.id)}
+                          className="mt-2.5 space-y-2.5"
+                        >
+                          <textarea
+                            rows={3}
+                            value={note}
+                            onChange={(e) => setNote(e.target.value)}
+                            placeholder="Volitelný důvod, proč je článek důležitý…"
+                            maxLength={500}
+                            className="w-full resize-none rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
                           />
-                          <span>Uložit do logu a obnovit do feedu</span>
-                        </label>
 
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setOpenPopoverId(null)}
-                            className="rounded-sm px-2 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                          >
-                            Zrušit
-                          </button>
-                          <button
-                            type="submit"
-                            disabled={isBusy}
-                            className="rounded-sm border border-[var(--text-primary)] bg-[var(--text-primary)] px-2.5 py-1 text-xs font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-50"
-                          >
-                            {isBusy
-                              ? "Zpracovávám…"
-                              : restoreChecked
-                                ? "Uložit a obnovit"
-                                : "Uložit do logu"}
-                          </button>
-                        </div>
-                      </form>
-                    </Popover.Content>
-                  </Popover.Portal>
-                </Popover.Root>
+                          <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
+                            <span
+                              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border ${
+                                restoreChecked
+                                  ? "border-[var(--accent)] bg-[var(--accent)] text-white"
+                                  : "border-[var(--border-strong)] bg-transparent"
+                              }`}
+                            >
+                              {restoreChecked && (
+                                <Check className="h-3 w-3" strokeWidth={2.2} />
+                              )}
+                            </span>
+                            <input
+                              type="checkbox"
+                              checked={restoreChecked}
+                              onChange={(e) =>
+                                setRestoreChecked(e.target.checked)
+                              }
+                              className="sr-only"
+                            />
+                            <span>Zároveň obnovit do feedu</span>
+                          </label>
 
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => handleQuickRestore(item.id)}
-                  className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-transparent px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                >
-                  <RotateCcw
-                    className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
-                    strokeWidth={1.75}
-                  />
-                  <span>
-                    {isBusy ? "Zpracovávám…" : "Obnovit do feedu"}
-                  </span>
-                </button>
-              </div>
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setOpenPopoverId(null)}
+                              className="rounded-sm px-2 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            >
+                              Zrušit
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={isBusy}
+                              className="rounded-sm border border-[var(--text-primary)] bg-[var(--text-primary)] px-2.5 py-1 text-xs font-medium text-[var(--bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                              {isBusy
+                                ? "Zpracovávám…"
+                                : restoreChecked
+                                  ? "Uložit a obnovit"
+                                  : "Uložit feedback"}
+                            </button>
+                          </div>
+                        </form>
+                      </Popover.Content>
+                    </Popover.Portal>
+                  </Popover.Root>
+
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => handleQuickRestore(item.id)}
+                    className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-transparent px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                  >
+                    <RotateCcw
+                      className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
+                      strokeWidth={1.75}
+                    />
+                    <span>
+                      {isBusy ? "Zpracovávám…" : "Obnovit do feedu"}
+                    </span>
+                  </button>
+                </div>
+              )}
             </article>
           );
         })}
