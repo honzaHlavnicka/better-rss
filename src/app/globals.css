@@ -103,6 +103,20 @@ body {
   pointer-events: none;
 }
 
+/* Keyboard/desktop active story highlight — never shown on touch-only devices */
+@media (hover: hover) and (pointer: fine) {
+  .story-row-active {
+    border-left-color: var(--accent);
+    padding-left: 0.75rem;
+  }
+
+  @media (min-width: 640px) {
+    .story-row-active {
+      padding-left: 1rem;
+    }
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .story-row {
     transition: none;

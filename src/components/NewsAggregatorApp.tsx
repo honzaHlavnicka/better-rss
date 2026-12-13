@@ -26,11 +26,17 @@ import { StoryItem, type FeedCardFeedbackVerdict } from "./StoryItem";
 
 interface NewsAggregatorAppProps {
   initialUser: CurrentUserDTO;
+  initialView?: FeedViewMode;
+  initialListId?: string | null;
 }
 
 const PAGE_SIZE = 60;
 
-export function NewsAggregatorApp({ initialUser }: NewsAggregatorAppProps) {
+export function NewsAggregatorApp({
+  initialUser,
+  initialView = "unread",
+  initialListId = null,
+}: NewsAggregatorAppProps) {
   const [currentUser, setCurrentUser] = useState<CurrentUserDTO>(initialUser);
   const [refreshQuota, setRefreshQuota] =
     useState<ManualRefreshQuotaDTO | null>({
@@ -45,8 +51,10 @@ export function NewsAggregatorApp({ initialUser }: NewsAggregatorAppProps) {
       nextAvailableAt: null,
     });
 
-  const [view, setView] = useState<FeedViewMode>("unread");
-  const [activeListId, setActiveListId] = useState<string | null>(null);
+  const [view, setView] = useState<FeedViewMode>(initialView);
+  const [activeListId, setActiveListId] = useState<string | null>(
+    initialListId
+  );
   const [category, setCategory] = useState<string>("Vše");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -570,9 +578,10 @@ export function NewsAggregatorApp({ initialUser }: NewsAggregatorAppProps) {
     setMobileNavOpen(false);
   }
 
-  const sidebarContent = (
+  const desktopSidebar = (
     <FeedSidebar
       currentUser={currentUser}
+      activePage="feed"
       view={view}
       activeListId={activeListId}
       counts={counts}
@@ -586,11 +595,29 @@ export function NewsAggregatorApp({ initialUser }: NewsAggregatorAppProps) {
     />
   );
 
+  const mobileSidebar = (
+    <FeedSidebar
+      currentUser={currentUser}
+      activePage="feed"
+      view={view}
+      activeListId={activeListId}
+      counts={counts}
+      lists={lists}
+      lastRun={lastRun}
+      onSelectNav={selectNav}
+      onCloseMobileNav={() => setMobileNavOpen(false)}
+      onCloseDrawer={() => setMobileNavOpen(false)}
+      onOpenListsDialog={() => setListsDialogOpen(true)}
+      onOpenShortcuts={() => setShortcutsOpen(true)}
+      onOpenChangePassword={() => setPasswordDialogOpen(true)}
+    />
+  );
+
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] lg:flex">
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden lg:sticky lg:top-0 lg:block lg:h-screen lg:w-64 lg:shrink-0 lg:border-r lg:border-[var(--border-subtle)] lg:bg-[var(--bg-canvas)]">
-        {sidebarContent}
+        {desktopSidebar}
       </aside>
 
       {/* Main Editorial Area */}
@@ -606,7 +633,7 @@ export function NewsAggregatorApp({ initialUser }: NewsAggregatorAppProps) {
           searchInput={searchInput}
           searchInputRef={searchInputRef}
           mobileNavOpen={mobileNavOpen}
-          sidebarContent={sidebarContent}
+          mobileSidebarContent={mobileSidebar}
           onMobileNavOpenChange={setMobileNavOpen}
           onSearchChange={setSearchInput}
           onClearSeen={handleClearSeen}

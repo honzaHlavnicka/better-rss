@@ -1,10 +1,10 @@
 "use client";
 
 import type { ReactNode, RefObject } from "react";
-import * as Dialog from "@radix-ui/react-dialog";
-import { CheckCheck, Menu, RefreshCw, Search, X } from "lucide-react";
+import { CheckCheck, RefreshCw, Search, X } from "lucide-react";
 import type { FeedViewMode, ManualRefreshQuotaDTO } from "@/types/news";
 import { ThemeToggle } from "../ThemeToggle";
+import { MobileNavDrawer } from "./MobileNavDrawer";
 
 interface FeedHeaderProps {
   view: FeedViewMode;
@@ -17,7 +17,7 @@ interface FeedHeaderProps {
   searchInput: string;
   searchInputRef: RefObject<HTMLInputElement | null>;
   mobileNavOpen: boolean;
-  sidebarContent: ReactNode;
+  mobileSidebarContent: ReactNode;
   onMobileNavOpenChange: (open: boolean) => void;
   onSearchChange: (value: string) => void;
   onClearSeen: () => void;
@@ -35,7 +35,7 @@ export function FeedHeader({
   searchInput,
   searchInputRef,
   mobileNavOpen,
-  sidebarContent,
+  mobileSidebarContent,
   onMobileNavOpenChange,
   onSearchChange,
   onClearSeen,
@@ -49,47 +49,22 @@ export function FeedHeader({
       !pipelineRunning
   );
 
-  const cooldownTooltip = inCooldown && refreshQuota
-    ? `Aktualizováno před ${refreshQuota.minutesSinceLastRun ?? 0} min · další za ${refreshQuota.retryAfterMinutes} min`
-    : undefined;
+  const cooldownTooltip =
+    inCooldown && refreshQuota
+      ? `Aktualizováno před ${refreshQuota.minutesSinceLastRun ?? 0} min · další za ${refreshQuota.retryAfterMinutes} min`
+      : undefined;
 
   return (
     <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 backdrop-blur-xs">
       <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <div className="flex min-w-0 items-center gap-2.5">
-          {/* Mobile Nav Drawer Trigger */}
-          <Dialog.Root
+          {/* Mobile Swipeable Nav Drawer */}
+          <MobileNavDrawer
             open={mobileNavOpen}
             onOpenChange={onMobileNavOpenChange}
           >
-            <Dialog.Trigger asChild>
-              <button
-                type="button"
-                aria-label="Otevřít navigaci"
-                className="rounded-sm border border-[var(--border-subtle)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] lg:hidden"
-              >
-                <Menu className="h-4 w-4" strokeWidth={1.75} />
-              </button>
-            </Dialog.Trigger>
-            <Dialog.Portal>
-              <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45 lg:hidden" />
-              <Dialog.Content className="fixed inset-y-0 left-0 z-50 w-72 border-r border-[var(--border-strong)] bg-[var(--bg-canvas)] lg:hidden">
-                <Dialog.Title className="sr-only">Navigace</Dialog.Title>
-                <div className="absolute right-3 top-4">
-                  <Dialog.Close asChild>
-                    <button
-                      type="button"
-                      aria-label="Zavřít navigaci"
-                      className="rounded-sm p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
-                    >
-                      <X className="h-4 w-4" strokeWidth={1.75} />
-                    </button>
-                  </Dialog.Close>
-                </div>
-                {sidebarContent}
-              </Dialog.Content>
-            </Dialog.Portal>
-          </Dialog.Root>
+            {mobileSidebarContent}
+          </MobileNavDrawer>
 
           {/* Search Input */}
           <div className="relative flex-1 sm:w-72">
@@ -135,7 +110,10 @@ export function FeedHeader({
               className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-60"
             >
               <CheckCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Uklidit viděné ({seenCount})</span>
+              <span className="sm:hidden">Uklidit ({seenCount})</span>
+              <span className="hidden sm:inline">
+                Uklidit viděné ({seenCount})
+              </span>
             </button>
           )}
 

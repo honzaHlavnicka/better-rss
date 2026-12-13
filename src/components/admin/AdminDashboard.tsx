@@ -1,15 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
-import { Activity, ArrowLeft, KeyRound, RefreshCw } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { RefreshCw } from "lucide-react";
+import { useSidebarMeta } from "@/hooks/useSidebarMeta";
 import { handleSuspendedResponse } from "@/lib/client-auth";
 import type {
   AdminUserDTO,
   AppSettingsDTO,
   CurrentUserDTO,
+  FeedViewMode,
 } from "@/types/news";
 import { ChangePasswordDialog } from "../ChangePasswordDialog";
+import { FeedSidebar } from "../feed/FeedSidebar";
+import { MobileNavDrawer } from "../feed/MobileNavDrawer";
 import { ThemeToggle } from "../ThemeToggle";
 import { CreateUserSection } from "./CreateUserSection";
 import { GlobalSettingsSection } from "./GlobalSettingsSection";
@@ -20,10 +24,13 @@ interface AdminDashboardProps {
 }
 
 export function AdminDashboard({ currentUser }: AdminDashboardProps) {
+  const router = useRouter();
+  const { counts, lists, lastRun } = useSidebarMeta();
   const [settings, setSettings] = useState<AppSettingsDTO | null>(null);
   const [users, setUsers] = useState<AdminUserDTO[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
 
   const loadAll = useCallback(async () => {
@@ -138,108 +145,130 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
     };
   }
 
+  function handleSelectNav(nextView: FeedViewMode, listId: string | null = null) {
+    setMobileNavOpen(false);
+    if (nextView === "unread") {
+      router.push("/");
+    } else if (nextView === "list" && listId) {
+      router.push(`/?view=list&listId=${encodeURIComponent(listId)}`);
+    } else {
+      router.push(`/?view=${nextView}`);
+    }
+  }
+
+  const desktopSidebar = (
+    <FeedSidebar
+      currentUser={currentUser}
+      activePage="admin"
+      counts={counts}
+      lists={lists}
+      lastRun={lastRun}
+      onSelectNav={handleSelectNav}
+      onCloseMobileNav={() => setMobileNavOpen(false)}
+      onOpenChangePassword={() => setPasswordDialogOpen(true)}
+    />
+  );
+
+  const mobileSidebar = (
+    <FeedSidebar
+      currentUser={currentUser}
+      activePage="admin"
+      counts={counts}
+      lists={lists}
+      lastRun={lastRun}
+      onSelectNav={handleSelectNav}
+      onCloseMobileNav={() => setMobileNavOpen(false)}
+      onCloseDrawer={() => setMobileNavOpen(false)}
+      onOpenChangePassword={() => setPasswordDialogOpen(true)}
+    />
+  );
+
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 backdrop-blur-xs">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <Link
-              href="/"
-              className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Zpět do feedu</span>
-            </Link>
-            <div className="hidden items-center gap-2 sm:flex">
-              <span className="font-editorial text-lg font-semibold tracking-tight">
-                PŘEHLED
-              </span>
-              <span className="text-[var(--border-strong)]">/</span>
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] lg:flex">
+      {/* Desktop Left Navigation Rail */}
+      <aside className="hidden lg:sticky lg:top-0 lg:block lg:h-screen lg:w-64 lg:shrink-0 lg:border-r lg:border-[var(--border-subtle)] lg:bg-[var(--bg-canvas)]">
+        {desktopSidebar}
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/95 backdrop-blur-xs">
+          <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+            <div className="flex items-center gap-2.5">
+              <MobileNavDrawer
+                open={mobileNavOpen}
+                onOpenChange={setMobileNavOpen}
+              >
+                {mobileSidebar}
+              </MobileNavDrawer>
               <span className="font-meta text-[var(--text-muted)]">
                 Administrace
               </span>
             </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={loadAll}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+                  strokeWidth={1.75}
+                />
+                <span>Obnovit</span>
+              </button>
+              <ThemeToggle />
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-5xl flex-1 space-y-12 px-4 py-8 sm:px-6">
+          <div>
+            <h1 className="font-editorial text-3xl font-medium tracking-tight text-[var(--text-primary)]">
+              Administrace
+            </h1>
+            <p className="mt-1 text-sm text-[var(--text-secondary)]">
+              Správa uživatelských účtů, oprávnění k aktualizaci a diagnostice a
+              globální nastavení registrace.
+            </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Link
-              href="/system"
-              className="hidden items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:inline-flex"
-            >
-              <Activity className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Systém &amp; Zdroje</span>
-            </Link>
-            <button
-              type="button"
-              onClick={() => setPasswordDialogOpen(true)}
-              title="Změnit vlastní heslo"
-              className="hidden items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] md:inline-flex"
-            >
-              <KeyRound className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Heslo</span>
-            </button>
-            <button
-              type="button"
-              onClick={loadAll}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
-                strokeWidth={1.75}
-              />
-              <span>Obnovit</span>
-            </button>
-            <ThemeToggle />
-          </div>
-        </div>
-      </header>
+          {error && (
+            <div className="rounded-sm border border-[var(--accent)] bg-[var(--accent-soft)] px-4 py-3 text-xs text-[var(--accent)]">
+              {error}
+            </div>
+          )}
 
-      <main className="mx-auto max-w-5xl space-y-12 px-4 py-8 sm:px-6">
-        <div>
-          <h1 className="font-editorial text-3xl font-medium tracking-tight text-[var(--text-primary)]">
-            Administrace
-          </h1>
-          <p className="mt-1 text-sm text-[var(--text-secondary)]">
-            Správa uživatelských účtů, oprávnění k aktualizaci a diagnostice a
-            globální nastavení registrace.
-          </p>
-        </div>
-
-        {error && (
-          <div className="rounded-sm border border-[var(--accent)] bg-[var(--accent-soft)] px-4 py-3 text-xs text-[var(--accent)]">
-            {error}
-          </div>
-        )}
-
-        {loading && !settings ? (
-          <div className="space-y-4">
-            {[1, 2, 3].map((n) => (
-              <div
-                key={n}
-                className="h-28 animate-pulse rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-              />
-            ))}
-          </div>
-        ) : (
-          settings && (
-            <>
-              <GlobalSettingsSection
-                settings={settings}
-                onSave={handleSaveSettings}
-              />
-              <CreateUserSection onCreateUser={handleCreateUser} />
-              <UsersManagementTable
-                users={users}
-                currentAdminId={currentUser.id}
-                onPatchUser={handlePatchUser}
-                onResetPassword={handleResetPassword}
-              />
-            </>
-          )
-        )}
-      </main>
+          {loading && !settings ? (
+            <div className="space-y-4">
+              {[1, 2, 3].map((n) => (
+                <div
+                  key={n}
+                  className="h-28 animate-pulse rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                />
+              ))}
+            </div>
+          ) : (
+            settings && (
+              <>
+                <GlobalSettingsSection
+                  settings={settings}
+                  onSave={handleSaveSettings}
+                />
+                <CreateUserSection onCreateUser={handleCreateUser} />
+                <UsersManagementTable
+                  users={users}
+                  currentAdminId={currentUser.id}
+                  onPatchUser={handlePatchUser}
+                  onResetPassword={handleResetPassword}
+                />
+              </>
+            )
+          )}
+        </main>
+      </div>
 
       <ChangePasswordDialog
         open={passwordDialogOpen}

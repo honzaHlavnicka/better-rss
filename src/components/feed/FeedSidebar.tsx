@@ -15,6 +15,7 @@ import {
   Shield,
   Trash2,
   User,
+  X,
 } from "lucide-react";
 import { formatRelativeTimeCs } from "@/lib/format";
 import type {
@@ -34,27 +35,31 @@ export interface FeedCounts {
 
 interface FeedSidebarProps {
   currentUser: CurrentUserDTO;
-  view: FeedViewMode;
-  activeListId: string | null;
+  activePage?: "feed" | "system" | "admin";
+  view?: FeedViewMode;
+  activeListId?: string | null;
   counts: FeedCounts;
   lists: UserListDTO[];
   lastRun: PipelineRunDTO | null;
   onSelectNav: (nextView: FeedViewMode, listId?: string | null) => void;
   onCloseMobileNav: () => void;
-  onOpenListsDialog: () => void;
-  onOpenShortcuts: () => void;
+  onCloseDrawer?: () => void;
+  onOpenListsDialog?: () => void;
+  onOpenShortcuts?: () => void;
   onOpenChangePassword: () => void;
 }
 
 export function FeedSidebar({
   currentUser,
+  activePage = "feed",
   view,
-  activeListId,
+  activeListId = null,
   counts,
   lists,
   lastRun,
   onSelectNav,
   onCloseMobileNav,
+  onCloseDrawer,
   onOpenListsDialog,
   onOpenShortcuts,
   onOpenChangePassword,
@@ -63,15 +68,32 @@ export function FeedSidebar({
   const canViewSystem = isAdmin || currentUser.canViewSystem;
 
   return (
-    <div className="flex h-full flex-col justify-between">
+    <div className="flex h-full flex-col justify-between overflow-y-auto">
       <div>
-        {/* Editorial Masthead */}
+        {/* Editorial Masthead — cleanly aligns close button on mobile without overlapping the red bar */}
         <div className="border-b border-[var(--border-subtle)] px-5 py-5">
-          <div className="flex items-center justify-between">
-            <span className="font-editorial text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-              PŘEHLED
-            </span>
-            <span className="inline-block h-1.5 w-5 bg-[var(--accent)]" />
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <span className="font-editorial text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+                PŘEHLED
+              </span>
+              {onCloseDrawer && (
+                <span className="inline-block h-1.5 w-4 bg-[var(--accent)]" />
+              )}
+            </div>
+
+            {onCloseDrawer ? (
+              <button
+                type="button"
+                onClick={onCloseDrawer}
+                aria-label="Zavřít navigaci"
+                className="rounded-sm p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            ) : (
+              <span className="inline-block h-1.5 w-5 bg-[var(--accent)]" />
+            )}
           </div>
         </div>
 
@@ -83,14 +105,14 @@ export function FeedSidebar({
                 type="button"
                 onClick={() => onSelectNav("unread")}
                 className={`flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm transition-colors ${
-                  view === "unread"
+                  activePage === "feed" && view === "unread"
                     ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 <span className="flex items-center gap-2.5">
                   <Inbox
-                    className={`h-4 w-4 ${view === "unread" ? "text-[var(--accent)]" : ""}`}
+                    className={`h-4 w-4 ${activePage === "feed" && view === "unread" ? "text-[var(--accent)]" : ""}`}
                     strokeWidth={1.75}
                   />
                   <span>Nepřečtené</span>
@@ -106,7 +128,7 @@ export function FeedSidebar({
                 type="button"
                 onClick={() => onSelectNav("read")}
                 className={`flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm transition-colors ${
-                  view === "read"
+                  activePage === "feed" && view === "read"
                     ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
@@ -126,7 +148,7 @@ export function FeedSidebar({
                 type="button"
                 onClick={() => onSelectNav("junk")}
                 className={`flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm transition-colors ${
-                  view === "junk"
+                  activePage === "feed" && view === "junk"
                     ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
@@ -146,10 +168,17 @@ export function FeedSidebar({
                 <Link
                   href="/system"
                   onClick={onCloseMobileNav}
-                  className="flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className={`flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm transition-colors ${
+                    activePage === "system"
+                      ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
                 >
                   <span className="flex items-center gap-2.5">
-                    <Activity className="h-4 w-4" strokeWidth={1.75} />
+                    <Activity
+                      className={`h-4 w-4 ${activePage === "system" ? "text-[var(--accent)]" : ""}`}
+                      strokeWidth={1.75}
+                    />
                     <span>Systém &amp; Zdroje</span>
                   </span>
                   {counts.brokenSources > 0 && (
@@ -170,10 +199,17 @@ export function FeedSidebar({
                 <Link
                   href="/admin"
                   onClick={onCloseMobileNav}
-                  className="flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className={`flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-sm transition-colors ${
+                    activePage === "admin"
+                      ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
                 >
                   <span className="flex items-center gap-2.5">
-                    <Shield className="h-4 w-4" strokeWidth={1.75} />
+                    <Shield
+                      className={`h-4 w-4 ${activePage === "admin" ? "text-[var(--accent)]" : ""}`}
+                      strokeWidth={1.75}
+                    />
                     <span>Administrace</span>
                   </span>
                 </Link>
@@ -187,32 +223,43 @@ export function FeedSidebar({
               <span className="font-meta text-[var(--text-muted)]">
                 Moje seznamy
               </span>
-              <button
-                type="button"
-                onClick={() => {
-                  onCloseMobileNav();
-                  onOpenListsDialog();
-                }}
-                title="Spravovat seznamy"
-                aria-label="Spravovat seznamy"
-                className="rounded-sm p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Settings2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-              </button>
+              {onOpenListsDialog && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCloseMobileNav();
+                    onOpenListsDialog();
+                  }}
+                  title="Spravovat seznamy"
+                  aria-label="Spravovat seznamy"
+                  className="rounded-sm p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Settings2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                </button>
+              )}
             </div>
 
             {lists.length === 0 ? (
-              <button
-                type="button"
-                onClick={onOpenListsDialog}
-                className="w-full rounded-sm px-2.5 py-2 text-left text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                + Vytvořit první seznam
-              </button>
+              onOpenListsDialog ? (
+                <button
+                  type="button"
+                  onClick={onOpenListsDialog}
+                  className="w-full rounded-sm px-2.5 py-2 text-left text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  + Vytvořit první seznam
+                </button>
+              ) : (
+                <p className="px-2.5 py-1 text-xs text-[var(--text-muted)]">
+                  Žádné seznamy
+                </p>
+              )
             ) : (
               <ul className="space-y-0.5">
                 {lists.map((list) => {
-                  const active = view === "list" && activeListId === list.id;
+                  const active =
+                    activePage === "feed" &&
+                    view === "list" &&
+                    activeListId === list.id;
                   return (
                     <li key={list.id}>
                       <button
@@ -255,15 +302,17 @@ export function FeedSidebar({
           ) : (
             <span />
           )}
-          <button
-            type="button"
-            onClick={onOpenShortcuts}
-            title="Klávesové zkratky (?)"
-            aria-label="Zobrazit klávesové zkratky"
-            className="hidden rounded-sm p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] lg:inline-flex"
-          >
-            <Keyboard className="h-3.5 w-3.5" strokeWidth={1.75} />
-          </button>
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              onClick={onOpenShortcuts}
+              title="Klávesové zkratky (?)"
+              aria-label="Zobrazit klávesové zkratky"
+              className="hidden rounded-sm p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] lg:inline-flex"
+            >
+              <Keyboard className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+          )}
         </div>
 
         <DropdownMenu.Root>

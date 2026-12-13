@@ -2,7 +2,14 @@
 
 import { forwardRef, useMemo, useState, type FormEvent } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { ArrowUpRight, Check, Eye, Flag, RotateCcw } from "lucide-react";
+import {
+  ArrowUpRight,
+  Check,
+  Eye,
+  Flag,
+  RotateCcw,
+  Sparkles,
+} from "lucide-react";
 import {
   formatClusterDateLabelCs,
   formatExactTimeCs,
@@ -171,28 +178,33 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
       story.latestPublishedAt,
       story.articles.length
     );
+    const googleAiUrl = `https://www.google.com/search?udm=50&q=${encodeURIComponent(story.headlineCs)}`;
 
     return (
       <article
         ref={ref}
         onClick={onSelectCard}
-        className={`story-row group border-b border-[var(--border-subtle)] px-2 py-6 transition-all hover:bg-[var(--bg-hover)]/45 sm:px-3 ${
-          isActive
-            ? "border-l-2 border-l-[var(--accent)] pl-3 sm:pl-4"
-            : "border-l-2 border-l-transparent"
+        className={`story-row group border-b border-l-2 border-b-[var(--border-subtle)] border-l-transparent px-2 py-6 transition-all hover:bg-[var(--bg-hover)]/45 sm:px-3 ${
+          isActive ? "story-row-active" : ""
         } ${isSeen ? "opacity-55 hover:opacity-85" : ""} ${
           isDismissing ? "story-row-leaving max-h-0" : "max-h-[1000px]"
         }`}
       >
-        <div className="flex items-start gap-4 sm:gap-5">
-          {/* Optional left-side editorial thumbnail */}
+        <div
+          className={
+            showImage
+              ? "grid grid-cols-[5rem_minmax(0,1fr)] items-start gap-x-4 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-x-5"
+              : "min-w-0"
+          }
+        >
+          {/* Optional left-side editorial thumbnail: row 1 on mobile, spans rows 1-2 on desktop */}
           {showImage && (
             <a
               href={bestArticle?.url ?? "#"}
               target="_blank"
               rel="noopener noreferrer"
               tabIndex={-1}
-              className="mt-0.5 block h-20 w-20 shrink-0 overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-hover)] sm:h-24 sm:w-36"
+              className="col-start-1 row-start-1 mt-0.5 block h-20 w-20 shrink-0 overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-hover)] sm:row-span-2 sm:h-24 sm:w-36"
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
@@ -208,10 +220,10 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
             </a>
           )}
 
-          {/* Editorial text body */}
-          <div className="min-w-0 flex-1">
+          {/* Top block: Metadata + Headline (beside image on both mobile & desktop) */}
+          <div className={showImage ? "col-start-2 row-start-1 min-w-0" : "min-w-0"}>
             {/* Top metadata line: Monospace uppercase */}
-            <div className="font-meta mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[var(--text-muted)]">
+            <div className="font-meta mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[var(--text-muted)] sm:mb-2">
               <span
                 className={
                   isLocalPraha
@@ -240,7 +252,7 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
 
             {/* Editorial serif headline */}
             <h2
-              className={`font-editorial max-w-[64ch] text-[20px] font-medium leading-snug tracking-tight sm:text-[22px] ${
+              className={`font-editorial max-w-[64ch] text-[19px] font-medium leading-snug tracking-tight sm:text-[22px] ${
                 isSeen
                   ? "text-[var(--text-secondary)]"
                   : "text-[var(--text-primary)]"
@@ -259,15 +271,24 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
                 story.headlineCs
               )}
             </h2>
+          </div>
 
+          {/* Bottom block: Perex + Sources + Action bar (full-width on mobile, right column on desktop) */}
+          <div
+            className={
+              showImage
+                ? "col-span-2 row-start-2 mt-2.5 min-w-0 sm:col-span-1 sm:col-start-2 sm:mt-0"
+                : "min-w-0"
+            }
+          >
             {/* Inverted-pyramid perex */}
-            <p className="mt-2 max-w-[68ch] text-[15px] leading-[1.65] text-[var(--text-secondary)]">
+            <p className="max-w-[68ch] text-[15px] leading-[1.65] text-[var(--text-secondary)] sm:mt-2">
               {story.perexCs}
             </p>
 
-            {/* Grouped discreet inline sources row */}
+            {/* Grouped discreet inline sources row + subtle AI link */}
             {groupedSources.length > 0 && (
-              <div className="mt-3.5 flex flex-wrap items-baseline gap-x-3.5 gap-y-1.5 text-xs">
+              <div className="mt-3.5 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs">
                 <span className="font-meta text-[var(--text-muted)]">
                   Zdroje:
                 </span>
@@ -351,6 +372,17 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
                     </span>
                   );
                 })}
+
+                <a
+                  href={googleAiUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={`Zeptat se Google AI na: ${story.headlineCs}`}
+                  className="font-meta inline-flex items-center gap-1 rounded-sm border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                >
+                  <Sparkles className="h-2.5 w-2.5 opacity-75" strokeWidth={1.75} />
+                  <span>AI</span>
+                </a>
               </div>
             )}
 
