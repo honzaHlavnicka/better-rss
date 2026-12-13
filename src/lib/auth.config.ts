@@ -35,9 +35,12 @@ export const authConfig: NextAuthConfig = {
         return true;
       }
 
-      // API routes return 401 JSON when unauthenticated
+      // API routes return 401 JSON (never 307 redirect) when unauthenticated
       if (pathname.startsWith("/api/")) {
-        return isLoggedIn;
+        if (!isLoggedIn) {
+          return Response.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        return true;
       }
 
       // Pages redirect to /login
