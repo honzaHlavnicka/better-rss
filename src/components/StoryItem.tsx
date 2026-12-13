@@ -178,7 +178,12 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
       story.latestPublishedAt,
       story.articles.length
     );
-    const googleAiUrl = `https://www.google.com/search?udm=50&q=${encodeURIComponent(story.headlineCs)}`;
+
+    // to Google AI directly (but with safety warning and 7s waiting time)
+    //const googleAiUrl = `https://www.google.com/search?udm=50&q=${encodeURIComponent(story.headlineCs)}`;
+    
+    // to Google search with ai button
+    const googleAiUrl = `https://www.google.com/search?q=${encodeURIComponent(story.headlineCs)}`;
 
     return (
       <article
