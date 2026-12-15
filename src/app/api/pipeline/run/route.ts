@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { pipelineRuns } from "@/db/schema";
+import { logUserActivity } from "@/lib/activity";
 import { requireApiUser } from "@/lib/auth";
 import {
   cleanupStaleRunningRuns,
@@ -11,7 +12,7 @@ import { getManualRefreshQuota } from "@/lib/refresh-quota";
 
 export const dynamic = "force-dynamic";
 
-export async function POST() {
+export async function POST(request: Request) {
   const authResult = await requireApiUser({ requireManualRefresh: true });
   if (authResult.errorResponse) return authResult.errorResponse;
   const { user } = authResult;
@@ -37,6 +38,13 @@ export async function POST() {
     // Enforce global cooldown for non-ADMIN users with canManualRefresh
     const quota = await getManualRefreshQuota(user);
     if (quota.inCooldown) {
+      await logUserActivity({
+        userId: user.id,
+        eventType: "MANUAL_REFRESH",
+        path: "/api/pipeline/run",
+        detail: `Cooldown (zbývá ${quota.retryAfterMinutes} min)`,
+        headers: request.headers,
+      });
       return NextResponse.json(
         {
           error: `Zprávy byly nedávno aktualizovány. Další ruční aktualizace bude možná za ${quota.retryAfterMinutes} min.`,
@@ -49,6 +57,13 @@ export async function POST() {
     }
 
     const result = await startNewsPipelineAsync("manual");
+    await logUserActivity({
+      userId: user.id,
+      eventType: "MANUAL_REFRESH",
+      path: "/api/pipeline/run",
+      detail: "Spuštěna ruční aktualizace",
+      headers: request.headers,
+    });
     return NextResponse.json(result, { status: 202 });
   } catch (error) {
     const message =

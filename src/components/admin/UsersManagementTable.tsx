@@ -2,7 +2,14 @@
 
 import { useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Check, Copy, KeyRound, ShieldAlert, X } from "lucide-react";
+import {
+  Check,
+  Copy,
+  KeyRound,
+  ShieldAlert,
+  Trash2,
+  X,
+} from "lucide-react";
 import { formatExactTimeCs } from "@/lib/format";
 import type { AdminUserDTO } from "@/types/news";
 
@@ -20,6 +27,8 @@ interface UsersManagementTableProps {
   onResetPassword: (
     userId: string
   ) => Promise<{ email: string; generatedPassword: string }>;
+  onDeleteUser: (userId: string) => Promise<void>;
+  onFilterUserActivity?: (userId: string) => void;
 }
 
 export function UsersManagementTable({
@@ -27,12 +36,16 @@ export function UsersManagementTable({
   currentAdminId,
   onPatchUser,
   onResetPassword,
+  onDeleteUser,
+  onFilterUserActivity,
 }: UsersManagementTableProps) {
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
   const [resetResult, setResetResult] = useState<{
     email: string;
     password: string;
   } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AdminUserDTO | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [copied, setCopied] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
 
@@ -73,6 +86,23 @@ export function UsersManagementTable({
       );
     } finally {
       setBusyUserId(null);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    setRowError(null);
+    setDeleting(true);
+    try {
+      await onDeleteUser(deleteTarget.id);
+      setDeleteTarget(null);
+    } catch (err) {
+      setRowError(
+        err instanceof Error ? err.message : "Smazání účtu se nezdařilo."
+      );
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -120,6 +150,7 @@ export function UsersManagementTable({
               <th className="px-3 py-2.5 text-center font-normal">
                 Systém &amp; Zdroje
               </th>
+              <th className="px-3 py-2.5 font-normal">Poslední aktivita</th>
               <th className="px-3 py-2.5 font-normal">Vytvořeno</th>
               <th className="px-3 py-2.5 text-right font-normal">Akce</th>
             </tr>
@@ -129,6 +160,7 @@ export function UsersManagementTable({
               const isSelf = u.id === currentAdminId;
               const isAdmin = u.role === "ADMIN";
               const isBusy = busyUserId === u.id;
+              const activityCount = u.activityCount ?? 0;
 
               return (
                 <tr key={u.id} className="hover:bg-[var(--bg-hover)]/45">
@@ -237,6 +269,28 @@ export function UsersManagementTable({
                     </button>
                   </td>
 
+                  <td className="whitespace-nowrap px-3 py-2.5">
+                    {u.lastActivityAt ? (
+                      <button
+                        type="button"
+                        onClick={() => onFilterUserActivity?.(u.id)}
+                        title="Zobrazit historii aktivity tohoto uživatele"
+                        className="text-left hover:underline"
+                      >
+                        <div className="font-mono text-[11px] text-[var(--text-secondary)]">
+                          {formatExactTimeCs(u.lastActivityAt)}
+                        </div>
+                        <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                          {activityCount}× událostí
+                        </div>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        Žádná
+                      </span>
+                    )}
+                  </td>
+
                   <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-[var(--text-secondary)]">
                     {formatExactTimeCs(u.createdAt)}
                   </td>
@@ -274,6 +328,22 @@ export function UsersManagementTable({
                       >
                         <KeyRound className="h-3 w-3" strokeWidth={1.75} />
                         <span>Resetovat heslo</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy || isSelf}
+                        onClick={() => setDeleteTarget(u)}
+                        title={
+                          isSelf
+                            ? "Vlastní účet administrátora nelze smazat"
+                            : `Trvale smazat účet ${u.email}`
+                        }
+                        aria-label={`Smazat účet ${u.email}`}
+                        className="inline-flex items-center gap-1 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-muted)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3 w-3" strokeWidth={1.75} />
+                        <span className="hidden sm:inline">Smazat</span>
                       </button>
                     </div>
                   </td>
@@ -344,6 +414,65 @@ export function UsersManagementTable({
                 className="rounded-sm border border-[var(--text-primary)] bg-[var(--text-primary)] px-4 py-1.5 text-xs font-medium text-[var(--bg-canvas)] hover:opacity-90"
               >
                 Zavřít
+              </button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Delete Account Confirmation Dialog */}
+      <Dialog.Root
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 text-[var(--text-primary)]">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
+              <Dialog.Title className="font-editorial text-lg font-medium text-[var(--accent)]">
+                Smazat uživatelský účet
+              </Dialog.Title>
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  aria-label="Zavřít"
+                  className="rounded-sm p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </Dialog.Close>
+            </div>
+
+            <Dialog.Description className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+              Opravdu chcete trvale smazat účet{" "}
+              <strong className="text-[var(--text-primary)]">
+                {deleteTarget?.email}
+              </strong>
+              {deleteTarget?.name ? ` (${deleteTarget.name})` : ""}? Tato akce
+              je nevratná a odstraní také všechny uložené seznamy, historii
+              čtení i záznamy aktivity tohoto uživatele.
+            </Dialog.Description>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-sm border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              >
+                Zrušit
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+                className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--accent)] bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>{deleting ? "Mažu…" : "Trvale smazat"}</span>
               </button>
             </div>
           </Dialog.Content>

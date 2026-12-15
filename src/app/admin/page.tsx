@@ -1,4 +1,6 @@
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { logUserActivity } from "@/lib/activity";
 import { getFreshSessionUser } from "@/lib/auth";
 import { AdminDashboard } from "@/components/admin/AdminDashboard";
 import { ForceSuspendedSignOut } from "@/components/ForceSuspendedSignOut";
@@ -6,7 +8,10 @@ import { ForceSuspendedSignOut } from "@/components/ForceSuspendedSignOut";
 export const dynamic = "force-dynamic";
 
 export default async function AdminPage() {
-  const fresh = await getFreshSessionUser();
+  const [fresh, requestHeaders] = await Promise.all([
+    getFreshSessionUser(),
+    headers(),
+  ]);
   if (fresh.status === "unauthenticated") {
     redirect("/login");
   }
@@ -16,6 +21,14 @@ export default async function AdminPage() {
   if (fresh.user.role !== "ADMIN") {
     redirect("/");
   }
+
+  await logUserActivity({
+    userId: fresh.user.id,
+    eventType: "PAGE_VIEW",
+    path: "/admin",
+    detail: "Administrace",
+    headers: requestHeaders,
+  });
 
   return <AdminDashboard currentUser={fresh.user} />;
 }

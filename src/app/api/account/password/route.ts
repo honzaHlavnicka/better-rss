@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { users } from "@/db/schema";
+import { logUserActivity } from "@/lib/activity";
 import { requireApiUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -66,6 +67,14 @@ export async function POST(request: Request) {
       .update(users)
       .set({ passwordHash: nextHash })
       .where(eq(users.id, user.id));
+
+    await logUserActivity({
+      userId: user.id,
+      eventType: "PASSWORD_CHANGE",
+      path: "/api/account/password",
+      detail: "Změna vlastního hesla",
+      headers: request.headers,
+    });
 
     return NextResponse.json({ ok: true });
   } catch (error) {

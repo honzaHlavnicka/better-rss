@@ -29,6 +29,13 @@
       "when": 1797160000000,
       "tag": "0003_users_admin_feedback",
       "breakpoints": false
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797370000000,
+      "tag": "0004_user_activity_logs",
+      "breakpoints": false
     }
   ]
 }

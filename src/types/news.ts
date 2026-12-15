@@ -26,6 +26,14 @@ export interface ManualRefreshQuotaDTO {
   nextAvailableAt: string | null;
 }
 
+export type UserActivityEventType =
+  | "PAGE_VIEW"
+  | "LOGIN"
+  | "FEED_VIEW"
+  | "MANUAL_REFRESH"
+  | "CLEAR_SEEN"
+  | "PASSWORD_CHANGE";
+
 export interface AdminUserDTO {
   id: string;
   email: string;
@@ -34,6 +42,21 @@ export interface AdminUserDTO {
   isSuspended: boolean;
   canManualRefresh: boolean;
   canViewSystem: boolean;
+  createdAt: string;
+  lastActivityAt?: string | null;
+  activityCount?: number;
+}
+
+export interface UserActivityLogDTO {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string | null;
+  eventType: UserActivityEventType | string;
+  path: string;
+  detail: string | null;
+  ipAddress: string | null;
+  userAgent: string | null;
   createdAt: string;
 }
 

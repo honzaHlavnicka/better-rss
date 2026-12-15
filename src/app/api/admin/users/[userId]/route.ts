@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { users } from "@/db/schema";
@@ -113,6 +113,67 @@ export async function PATCH(
     console.error("[api/admin/users/[userId]] PATCH failed:", error);
     return NextResponse.json(
       { error: "Úprava uživatele se nezdařila." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(
+  _request: Request,
+  context: { params: Promise<{ userId: string }> }
+) {
+  const authResult = await requireApiUser({ requireAdmin: true });
+  if (authResult.errorResponse) return authResult.errorResponse;
+  const { user: adminUser } = authResult;
+
+  const { userId } = await context.params;
+
+  if (userId === adminUser.id) {
+    return NextResponse.json(
+      { error: "Administrátor nemůže smazat vlastní účet." },
+      { status: 400 }
+    );
+  }
+
+  try {
+    const [existing] = await db
+      .select({ id: users.id, email: users.email, role: users.role })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    if (!existing) {
+      return NextResponse.json(
+        { error: "Uživatel nebyl nalezen." },
+        { status: 404 }
+      );
+    }
+
+    if (existing.role === "ADMIN") {
+      const [adminCountRow] = await db
+        .select({ value: count() })
+        .from(users)
+        .where(eq(users.role, "ADMIN"));
+
+      if (Number(adminCountRow?.value ?? 0) <= 1) {
+        return NextResponse.json(
+          { error: "Nelze smazat posledního administrátora." },
+          { status: 400 }
+        );
+      }
+    }
+
+    await db.delete(users).where(eq(users.id, userId));
+
+    return NextResponse.json({
+      ok: true,
+      deletedUserId: existing.id,
+      email: existing.email,
+    });
+  } catch (error) {
+    console.error("[api/admin/users/[userId]] DELETE failed:", error);
+    return NextResponse.json(
+      { error: "Smazání účtu se nezdařilo." },
       { status: 500 }
     );
   }

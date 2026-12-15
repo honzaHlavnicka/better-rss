@@ -239,9 +239,49 @@ export function NewsAggregatorApp({
     fetchLists();
   }, [fetchLists]);
 
+  const activityMountedRef = useRef(false);
+
   useEffect(() => {
     fetchContent();
   }, [fetchContent]);
+
+  useEffect(() => {
+    if (!activityMountedRef.current) {
+      activityMountedRef.current = true;
+      return;
+    }
+
+    const parts: string[] = [`Pohled: ${view}`];
+    if (view === "list" && activeListId) {
+      parts.push(`seznam=${activeListId}`);
+    }
+    if (category && category !== "Vše" && view !== "junk") {
+      parts.push(`kategorie=${category}`);
+    }
+    if (debouncedQuery.trim()) {
+      parts.push(`hledání="${debouncedQuery.trim()}"`);
+    }
+
+    const path =
+      view === "unread"
+        ? "/"
+        : view === "list" && activeListId
+          ? `/?view=list&listId=${activeListId}`
+          : `/?view=${view}`;
+
+    void fetch("/api/activity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        eventType: "FEED_VIEW",
+        path,
+        detail: parts.join(" · "),
+      }),
+      keepalive: true,
+    }).catch(() => {
+      // Activity logging must never interrupt feed browsing
+    });
+  }, [view, activeListId, category, debouncedQuery]);
 
   async function handleLoadMore() {
     if (loadingMore || !hasMore || view === "junk") return;

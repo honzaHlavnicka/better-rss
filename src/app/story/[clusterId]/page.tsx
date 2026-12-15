@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { ForceSuspendedSignOut } from "@/components/ForceSuspendedSignOut";
 import { StoryDetailView } from "@/components/StoryDetailView";
+import { logUserActivity } from "@/lib/activity";
 import { getFreshSessionUser } from "@/lib/auth";
 import { getStoryClusterById } from "@/lib/stories";
 import {
@@ -40,9 +41,10 @@ export async function generateMetadata({
 }
 
 export default async function StoryPage({ params }: StoryPageProps) {
-  const [{ clusterId }, fresh] = await Promise.all([
+  const [{ clusterId }, fresh, requestHeaders] = await Promise.all([
     params,
     getFreshSessionUser(),
+    headers(),
   ]);
 
   if (fresh.status === "suspended") {
@@ -56,6 +58,16 @@ export default async function StoryPage({ params }: StoryPageProps) {
 
   if (!story) {
     notFound();
+  }
+
+  if (user) {
+    await logUserActivity({
+      userId: user.id,
+      eventType: "PAGE_VIEW",
+      path: `/story/${clusterId}`,
+      detail: story.headlineCs,
+      headers: requestHeaders,
+    });
   }
 
   return <StoryDetailView initialStory={story} currentUser={user} />;

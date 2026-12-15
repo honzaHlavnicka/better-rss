@@ -2,9 +2,10 @@ import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { userArticleStates } from "@/db/schema";
+import { logUserActivity } from "@/lib/activity";
 import { requireApiUser } from "@/lib/auth";
 
-export async function POST() {
+export async function POST(request: Request) {
   const authResult = await requireApiUser();
   if (authResult.errorResponse) return authResult.errorResponse;
   const { user } = authResult;
@@ -23,6 +24,16 @@ export async function POST() {
         )
       )
       .returning({ clusterId: userArticleStates.clusterId });
+
+    if (updated.length > 0) {
+      await logUserActivity({
+        userId: user.id,
+        eventType: "CLEAR_SEEN",
+        path: "/api/stories/clear-seen",
+        detail: `Uklizeno viděných: ${updated.length}`,
+        headers: request.headers,
+      });
+    }
 
     return NextResponse.json({
       clearedCount: updated.length,

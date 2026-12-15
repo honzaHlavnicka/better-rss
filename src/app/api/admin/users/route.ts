@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
-import { asc, eq } from "drizzle-orm";
+import { asc, count, eq, max } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { userLists, users } from "@/db/schema";
+import { userActivityLogs, userLists, users } from "@/db/schema";
 import { requireApiUser } from "@/lib/auth";
 import {
   isResendConfigured,
@@ -29,25 +29,52 @@ export async function GET() {
   if (authResult.errorResponse) return authResult.errorResponse;
 
   try {
-    const rows = await db
-      .select({
-        id: users.id,
-        email: users.email,
-        name: users.name,
-        role: users.role,
-        isSuspended: users.isSuspended,
-        canManualRefresh: users.canManualRefresh,
-        canViewSystem: users.canViewSystem,
-        createdAt: users.createdAt,
-      })
-      .from(users)
-      .orderBy(asc(users.createdAt));
+    const [rows, activityStats] = await Promise.all([
+      db
+        .select({
+          id: users.id,
+          email: users.email,
+          name: users.name,
+          role: users.role,
+          isSuspended: users.isSuspended,
+          canManualRefresh: users.canManualRefresh,
+          canViewSystem: users.canViewSystem,
+          createdAt: users.createdAt,
+        })
+        .from(users)
+        .orderBy(asc(users.createdAt)),
+      db
+        .select({
+          userId: userActivityLogs.userId,
+          lastActivityAt: max(userActivityLogs.createdAt),
+          activityCount: count(),
+        })
+        .from(userActivityLogs)
+        .groupBy(userActivityLogs.userId),
+    ]);
+
+    const activityMap = new Map(
+      activityStats.map((stat) => [
+        stat.userId,
+        {
+          lastActivityAt: stat.lastActivityAt
+            ? stat.lastActivityAt.toISOString()
+            : null,
+          activityCount: Number(stat.activityCount ?? 0),
+        },
+      ])
+    );
 
     return NextResponse.json({
-      users: rows.map((u) => ({
-        ...u,
-        createdAt: u.createdAt.toISOString(),
-      })),
+      users: rows.map((u) => {
+        const stats = activityMap.get(u.id);
+        return {
+          ...u,
+          createdAt: u.createdAt.toISOString(),
+          lastActivityAt: stats?.lastActivityAt ?? null,
+          activityCount: stats?.activityCount ?? 0,
+        };
+      }),
       emailConfigured: isResendConfigured(),
     });
   } catch (error) {

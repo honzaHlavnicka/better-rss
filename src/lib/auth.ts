@@ -1,3 +1,4 @@
+import { headers } from "next/headers";
 import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { NextResponse } from "next/server";
@@ -6,6 +7,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { users, type UserRole } from "@/db/schema";
+import { logUserActivity } from "./activity";
 import { authConfig } from "./auth.config";
 
 const credentialsSchema = z.object({
@@ -66,6 +68,15 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         if (user.isSuspended) {
           throw new AccountSuspendedError();
         }
+
+        const reqHeaders = await headers().catch(() => null);
+        await logUserActivity({
+          userId: user.id,
+          eventType: "LOGIN",
+          path: "/login",
+          detail: "Přihlášení e-mailem a heslem",
+          headers: reqHeaders,
+        });
 
         return {
           id: user.id,

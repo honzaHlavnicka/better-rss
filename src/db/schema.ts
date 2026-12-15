@@ -326,6 +326,41 @@ export const pipelineRuns = pgTable(
   (table) => [index("pipeline_runs_started_at_idx").on(table.startedAt)]
 );
 
+export type UserActivityEventType =
+  | "PAGE_VIEW"
+  | "LOGIN"
+  | "FEED_VIEW"
+  | "MANUAL_REFRESH"
+  | "CLEAR_SEEN"
+  | "PASSWORD_CHANGE";
+
+export const userActivityLogs = pgTable(
+  "user_activity_logs",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    eventType: text("event_type").notNull(),
+    path: text("path").notNull(),
+    detail: text("detail"),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("user_activity_logs_created_idx").on(table.createdAt),
+    index("user_activity_logs_user_created_idx").on(
+      table.userId,
+      table.createdAt
+    ),
+  ]
+);
+
 export type User = typeof users.$inferSelect;
 export type AppSettings = typeof appSettings.$inferSelect;
 export type StoryCluster = typeof storyClusters.$inferSelect;
@@ -336,3 +371,4 @@ export type UserListItem = typeof userListItems.$inferSelect;
 export type TriageFeedback = typeof triageFeedback.$inferSelect;
 export type SourceHealth = typeof sourceHealth.$inferSelect;
 export type PipelineRun = typeof pipelineRuns.$inferSelect;
+export type UserActivityLog = typeof userActivityLogs.$inferSelect;

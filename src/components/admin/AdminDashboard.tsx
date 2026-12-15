@@ -17,6 +17,7 @@ import { MobileNavDrawer } from "../feed/MobileNavDrawer";
 import { ThemeToggle } from "../ThemeToggle";
 import { CreateUserSection } from "./CreateUserSection";
 import { GlobalSettingsSection } from "./GlobalSettingsSection";
+import { UserActivitySection } from "./UserActivitySection";
 import { UsersManagementTable } from "./UsersManagementTable";
 
 interface AdminDashboardProps {
@@ -29,6 +30,8 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
   const [settings, setSettings] = useState<AppSettingsDTO | null>(null);
   const [users, setUsers] = useState<AdminUserDTO[]>([]);
   const [emailConfigured, setEmailConfigured] = useState(false);
+  const [activityUserFilter, setActivityUserFilter] = useState("");
+  const [activityRefreshKey, setActivityRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -156,6 +159,28 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
     };
   }
 
+  async function handleDeleteUser(userId: string) {
+    const res = await fetch(`/api/admin/users/${userId}`, {
+      method: "DELETE",
+    });
+    if (await handleSuspendedResponse(res)) {
+      throw new Error("Účet byl pozastaven.");
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error ?? "Smazání účtu se nezdařilo.");
+    }
+    setUsers((prev) => prev.filter((u) => u.id !== userId));
+    setActivityUserFilter((prev) => (prev === userId ? "" : prev));
+    setActivityRefreshKey((k) => k + 1);
+  }
+
+  function handleFilterUserActivity(userId: string) {
+    setActivityUserFilter(userId);
+    const el = document.getElementById("admin-activity-log");
+    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   function handleSelectNav(nextView: FeedViewMode, listId: string | null = null) {
     setMobileNavOpen(false);
     if (nextView === "unread") {
@@ -220,7 +245,10 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={loadAll}
+                onClick={() => {
+                  void loadAll();
+                  setActivityRefreshKey((k) => k + 1);
+                }}
                 disabled={loading}
                 className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
@@ -241,8 +269,8 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
               Administrace
             </h1>
             <p className="mt-1 text-sm text-[var(--text-secondary)]">
-              Správa uživatelských účtů, oprávnění k aktualizaci a diagnostice a
-              globální nastavení registrace.
+              Správa uživatelských účtů, oprávnění k aktualizaci a diagnostice,
+              globální nastavení registrace a historie aktivity.
             </p>
           </div>
 
@@ -278,6 +306,14 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
                   currentAdminId={currentUser.id}
                   onPatchUser={handlePatchUser}
                   onResetPassword={handleResetPassword}
+                  onDeleteUser={handleDeleteUser}
+                  onFilterUserActivity={handleFilterUserActivity}
+                />
+                <UserActivitySection
+                  users={users}
+                  selectedUserId={activityUserFilter}
+                  onSelectUserId={setActivityUserFilter}
+                  refreshKey={activityRefreshKey}
                 />
               </>
             )
