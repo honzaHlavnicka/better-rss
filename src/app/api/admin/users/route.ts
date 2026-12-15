@@ -5,6 +5,10 @@ import { z } from "zod";
 import { db } from "@/db";
 import { userLists, users } from "@/db/schema";
 import { requireApiUser } from "@/lib/auth";
+import {
+  isResendConfigured,
+  sendInvitationEmail,
+} from "@/lib/email/resend";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +21,7 @@ const createUserSchema = z.object({
     .max(128, "Heslo je příliš dlouhé."),
   canManualRefresh: z.boolean().optional().default(false),
   canViewSystem: z.boolean().optional().default(false),
+  sendInviteEmail: z.boolean().optional().default(false),
 });
 
 export async function GET() {
@@ -43,6 +48,7 @@ export async function GET() {
         ...u,
         createdAt: u.createdAt.toISOString(),
       })),
+      emailConfigured: isResendConfigured(),
     });
   } catch (error) {
     console.error("[api/admin/users] GET failed:", error);
@@ -111,12 +117,36 @@ export async function POST(request: Request) {
       name: "Přečíst později",
     });
 
+    let inviteEmail: {
+      attempted: boolean;
+      sent: boolean;
+      error?: string;
+    } = { attempted: false, sent: false };
+
+    if (parsed.data.sendInviteEmail) {
+      const origin = request.headers.get("origin") || undefined;
+      const sendResult = await sendInvitationEmail({
+        to: created.email,
+        recipientName: created.name,
+        password: parsed.data.password,
+        inviterName: authResult.user.name,
+        canManualRefresh: created.canManualRefresh,
+        appUrl: process.env.NEXTAUTH_URL?.trim() || origin,
+      });
+      inviteEmail = {
+        attempted: true,
+        sent: sendResult.sent,
+        error: sendResult.error,
+      };
+    }
+
     return NextResponse.json(
       {
         user: {
           ...created,
           createdAt: created.createdAt.toISOString(),
         },
+        inviteEmail,
       },
       { status: 201 }
     );

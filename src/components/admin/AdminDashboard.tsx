@@ -28,6 +28,7 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
   const { counts, lists, lastRun } = useSidebarMeta();
   const [settings, setSettings] = useState<AppSettingsDTO | null>(null);
   const [users, setUsers] = useState<AdminUserDTO[]>([]);
+  const [emailConfigured, setEmailConfigured] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -54,6 +55,7 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
       const usersJson = await usersRes.json();
       setSettings(settingsJson.settings);
       setUsers(usersJson.users ?? []);
+      setEmailConfigured(Boolean(usersJson.emailConfigured));
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Chyba při načítání administrace."
@@ -90,7 +92,11 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
     password: string;
     canManualRefresh: boolean;
     canViewSystem: boolean;
-  }): Promise<AdminUserDTO> {
+    sendInviteEmail: boolean;
+  }): Promise<{
+    user: AdminUserDTO;
+    inviteEmail?: { attempted: boolean; sent: boolean; error?: string };
+  }> {
     const res = await fetch("/api/admin/users", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -104,7 +110,12 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
       throw new Error(data.error ?? "Založení uživatele se nezdařilo.");
     }
     setUsers((prev) => [...prev, data.user]);
-    return data.user as AdminUserDTO;
+    return {
+      user: data.user as AdminUserDTO,
+      inviteEmail: data.inviteEmail as
+        | { attempted: boolean; sent: boolean; error?: string }
+        | undefined,
+    };
   }
 
   async function handlePatchUser(
@@ -257,7 +268,11 @@ export function AdminDashboard({ currentUser }: AdminDashboardProps) {
                   settings={settings}
                   onSave={handleSaveSettings}
                 />
-                <CreateUserSection onCreateUser={handleCreateUser} />
+                <CreateUserSection
+                  emailConfigured={emailConfigured}
+                  inviterName={currentUser.name}
+                  onCreateUser={handleCreateUser}
+                />
                 <UsersManagementTable
                   users={users}
                   currentAdminId={currentUser.id}
