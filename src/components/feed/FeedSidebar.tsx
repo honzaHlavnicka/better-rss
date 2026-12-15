@@ -35,7 +35,7 @@ export interface FeedCounts {
 
 interface FeedSidebarProps {
   currentUser: CurrentUserDTO;
-  activePage?: "feed" | "system" | "admin";
+  activePage?: "feed" | "system" | "admin" | "story";
   view?: FeedViewMode;
   activeListId?: string | null;
   counts: FeedCounts;

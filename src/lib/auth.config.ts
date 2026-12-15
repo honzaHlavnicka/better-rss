@@ -18,6 +18,7 @@ export const authConfig: NextAuthConfig = {
         pathname === "/login" ||
         pathname === "/register" ||
         pathname === "/api/health" ||
+        pathname.startsWith("/story/") ||
         pathname.startsWith("/api/auth") ||
         pathname.startsWith("/api/cron") ||
         pathname === "/manifest.json" ||

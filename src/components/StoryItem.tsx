@@ -23,6 +23,7 @@ import type {
   UserListDTO,
 } from "@/types/news";
 import { SaveToListPopover } from "./SaveToListPopover";
+import { ShareStoryButton } from "./ShareStoryButton";
 
 export type FeedCardFeedbackVerdict =
   | "FALSE_POSITIVE"
@@ -40,24 +41,25 @@ const FEEDBACK_OPTIONS: Array<{
 
 interface StoryItemProps {
   story: StoryClusterDTO;
-  lists: UserListDTO[];
-  isAdmin: boolean;
+  lists?: UserListDTO[];
+  isAdmin?: boolean;
+  readOnly?: boolean;
   isActive?: boolean;
   isDismissing?: boolean;
   savePopoverOpen?: boolean;
   onSavePopoverOpenChange?: (open: boolean) => void;
   onSelectCard?: () => void;
-  onChangeState: (
+  onChangeState?: (
     clusterId: string,
     nextStatus: ArticleStateStatus
   ) => Promise<void>;
-  onToggleList: (
+  onToggleList?: (
     clusterId: string,
     listId: string,
     currentlySaved: boolean
   ) => Promise<void>;
-  onCreateListAndAdd: (clusterId: string, name: string) => Promise<void>;
-  onSubmitFeedback: (
+  onCreateListAndAdd?: (clusterId: string, name: string) => Promise<void>;
+  onSubmitFeedback?: (
     clusterId: string,
     verdict: FeedCardFeedbackVerdict,
     userNote: string
@@ -76,8 +78,9 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
   function StoryItem(
     {
       story,
-      lists,
-      isAdmin,
+      lists = [],
+      isAdmin = false,
+      readOnly = false,
       isActive = false,
       isDismissing = false,
       savePopoverOpen,
@@ -99,8 +102,8 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
     const [submittingFeedback, setSubmittingFeedback] = useState(false);
 
     const isLocalPraha = story.category === "Praha 6 & Praha";
-    const isSeen = story.stateStatus === "SEEN";
-    const isRead = story.stateStatus === "READ";
+    const isSeen = !readOnly && story.stateStatus === "SEEN";
+    const isRead = !readOnly && story.stateStatus === "READ";
 
     const bestArticle =
       story.articles.find((a) => a.id === story.bestArticleId) ??
@@ -150,7 +153,7 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
     }, [story.articles, bestArticle?.id]);
 
     async function handleStatusAction(nextStatus: ArticleStateStatus) {
-      if (busyAction) return;
+      if (busyAction || !onChangeState) return;
       setBusyAction(true);
       try {
         await onChangeState(story.id, nextStatus);
@@ -161,7 +164,7 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
 
     async function handleFeedbackSubmit(e: FormEvent) {
       e.preventDefault();
-      if (submittingFeedback) return;
+      if (submittingFeedback || !onSubmitFeedback) return;
       setSubmittingFeedback(true);
       try {
         await onSubmitFeedback(story.id, feedbackVerdict, feedbackNote.trim());
@@ -393,62 +396,70 @@ export const StoryItem = forwardRef<HTMLElement, StoryItemProps>(
 
             {/* Minimal editorial action bar */}
             <div className="mt-4 flex flex-wrap items-center gap-2 pt-0.5">
-              <button
-                type="button"
-                disabled={busyAction}
-                onClick={() => handleStatusAction(isRead ? "UNREAD" : "READ")}
-                className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
-              >
-                {isRead ? (
-                  <>
-                    <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    <span>Vrátit do nepřečtených</span>
-                  </>
-                ) : (
-                  <>
-                    <Check className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    <span>Přečteno</span>
-                  </>
-                )}
-              </button>
+              {!readOnly && onChangeState && (
+                <>
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => handleStatusAction(isRead ? "UNREAD" : "READ")}
+                    className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                  >
+                    {isRead ? (
+                      <>
+                        <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        <span>Vrátit do nepřečtených</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        <span>Přečteno</span>
+                      </>
+                    )}
+                  </button>
 
-              {!isRead && (
-                <button
-                  type="button"
-                  disabled={busyAction}
-                  onClick={() =>
-                    handleStatusAction(isSeen ? "UNREAD" : "SEEN")
-                  }
-                  aria-pressed={isSeen}
-                  className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs transition-colors disabled:opacity-50 ${
-                    isSeen
-                      ? "border-[var(--border-strong)] bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                      : "border-[var(--border-subtle)] bg-transparent text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <Eye className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  <span>Viděno</span>
-                  {isSeen && (
-                    <span
-                      className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
-                      aria-hidden="true"
-                    />
+                  {!isRead && (
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() =>
+                        handleStatusAction(isSeen ? "UNREAD" : "SEEN")
+                      }
+                      aria-pressed={isSeen}
+                      className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs transition-colors disabled:opacity-50 ${
+                        isSeen
+                          ? "border-[var(--border-strong)] bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                          : "border-[var(--border-subtle)] bg-transparent text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <Eye className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      <span>Viděno</span>
+                      {isSeen && (
+                        <span
+                          className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
                   )}
-                </button>
+                </>
               )}
 
-              <SaveToListPopover
-                clusterId={story.id}
-                lists={lists}
-                selectedListIds={story.listIds}
-                open={savePopoverOpen}
-                onOpenChange={onSavePopoverOpenChange}
-                onToggleList={onToggleList}
-                onCreateAndAdd={onCreateListAndAdd}
-              />
+              {!readOnly && onToggleList && onCreateListAndAdd && (
+                <SaveToListPopover
+                  clusterId={story.id}
+                  lists={lists}
+                  selectedListIds={story.listIds}
+                  open={savePopoverOpen}
+                  onOpenChange={onSavePopoverOpenChange}
+                  onToggleList={onToggleList}
+                  onCreateAndAdd={onCreateListAndAdd}
+                />
+              )}
+
+              <ShareStoryButton clusterId={story.id} />
 
               {/* Admin-only non-destructive Feedback Popover */}
-              {isAdmin && (
+              {!readOnly && isAdmin && onSubmitFeedback && (
                 <Popover.Root
                   open={feedbackOpen}
                   onOpenChange={(nextOpen) => {
